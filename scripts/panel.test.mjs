@@ -63,7 +63,7 @@ async function setup(savedMode, initialText = "", savedValues = {}) {
   };
   const storage = { panelMode: savedMode, ...savedValues };
   const context = vm.createContext({
-    location: { hostname: "www.linkedin.com", href: "https://www.linkedin.com/jobs/first" },
+    location: { hostname: "www.linkedin.com", href: "https://www.linkedin.com/careers/jobs/first" },
     window: { innerWidth: 1000, innerHeight: 800, addEventListener(type, callback) { this[type] = callback; } },
     document: {
       documentElement: { append: node => { host = node; } },
@@ -212,7 +212,7 @@ test("manual scoring is offered only on pages without a detected description", a
   await page.navigate("");
   assert.equal(button.hidden, true);
   assert.equal(page.requests.length, 1);
-  await page.navigate("", "https://www.linkedin.com/jobs/second");
+  await page.navigate("", "https://www.linkedin.com/careers/jobs/second");
   assert.equal(button.hidden, false);
   assert.equal(page.collapsed, true);
   await page.navigate("Detected job description");

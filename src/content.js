@@ -281,7 +281,11 @@ function enablePanelDragging(host, shadow) {
   });
 
   function finishDrag(event) {
-    if (!drag || drag.id !== event.pointerId) return;
+    if (!drag) {
+      savePanelLayout(host, shadow);
+      return;
+    }
+    if (drag.id !== event.pointerId) return;
     const { target, id } = drag;
     drag = null;
     panel.classList.remove("dragging");
@@ -309,9 +313,6 @@ function enablePanelDragging(host, shadow) {
   }
   window.addEventListener("resize", keepInViewport);
   panel.addEventListener("transitionend", keepInViewport);
-  panel.addEventListener("pointerup", event => {
-    if (!drag) savePanelLayout(host, shadow);
-  });
 }
 
 function createOverlay() {

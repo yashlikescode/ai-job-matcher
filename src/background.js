@@ -8,9 +8,21 @@ chrome.action.onClicked.addListener(async () => {
 async function restoreOpenPanels() {
   const { matches, js } = chrome.runtime.getManifest().content_scripts[0];
   const tabs = await chrome.tabs.query({ url: matches });
+  const configuredHosts = [
+    "linkedin.com", "indeed.com", "glassdoor.com", "naukri.com", "monster.com",
+    "ziprecruiter.com", "wellfound.com", "workday.com", "myworkdayjobs.com",
+    "greenhouse.io", "lever.co", "smartrecruiters.com"
+  ];
   await Promise.allSettled(tabs.filter(tab =>
     Number.isInteger(tab.id) &&
-    (!tab.url || /career/i.test(tab.url))
+    (!tab.url || /career/i.test(tab.url) || configuredHosts.some(host => {
+      try {
+        const hostname = new URL(tab.url).hostname;
+        return hostname === host || hostname.endsWith(`.${host}`);
+      } catch {
+        return false;
+      }
+    }))
   ).map(async tab => {
     try {
       const response = await chrome.tabs.sendMessage(tab.id, { type: "PING_CONTENT" });

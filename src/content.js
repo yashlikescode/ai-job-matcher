@@ -4,7 +4,14 @@ const IS_NAUKRI = /(^|\.)naukri\.com$/.test(location.hostname);
 const IS_LINKEDIN = /(^|\.)linkedin\.com$/.test(location.hostname);
 const HOST_ID = "ai-job-match-root";
 const ANALYSIS_DELAY = 900;
-const isCareerUrl = () => /career/i.test(location.href);
+const CONFIGURED_JOB_HOSTS = [
+  "linkedin.com", "indeed.com", "glassdoor.com", "naukri.com", "monster.com",
+  "ziprecruiter.com", "wellfound.com", "workday.com", "myworkdayjobs.com",
+  "greenhouse.io", "lever.co", "smartrecruiters.com"
+];
+const isSupportedUrl = () => /career/i.test(location.href) || CONFIGURED_JOB_HOSTS.some(host =>
+  location.hostname === host || location.hostname.endsWith(`.${host}`)
+);
 let analysisTimer;
 let lastText = null;
 let panelMode = "auto";
@@ -20,6 +27,7 @@ const modelResults = new Map();
 let contextInvalidated = false;
 let overlayHost;
 let panelLayout;
+let panelInteractionActive = false;
 
 function stopInvalidatedContext() {
   contextInvalidated = true;
@@ -43,7 +51,7 @@ function hasExtensionContext() {
 }
 
 function applyPanelLayout(layout = panelLayout) {
-  if (!layout) return;
+  if (!layout || panelInteractionActive) return;
   const host = document.getElementById(HOST_ID);
   if (!host) return;
   const shadow = host.shadowRoot;
@@ -57,8 +65,10 @@ function applyPanelLayout(layout = panelLayout) {
       panel.style.setProperty("height", `${layout.height}px`);
     }
   } else {
-    panel.style.removeProperty("width");
-    panel.style.removeProperty("height");
+    if (typeof panel.style.removeProperty === "function") {
+      panel.style.removeProperty("width");
+      panel.style.removeProperty("height");
+    }
   }
   if (Number.isFinite(layout.right) && Number.isFinite(layout.top)) {
     const rect = host.getBoundingClientRect();
@@ -74,14 +84,17 @@ function applyPanelLayout(layout = panelLayout) {
 function savePanelLayout(host, shadow) {
   if (!hasExtensionContext()) return;
   const panel = shadow.querySelector(".panel");
-  if (panel.classList.contains("collapsed")) return;
   const rect = host.getBoundingClientRect();
   panelLayout = {
+    ...panelLayout,
     right: Math.round(window.innerWidth - rect.right),
-    top: Math.round(rect.top),
-    width: Math.round(rect.width),
-    height: Math.round(rect.height)
+    top: Math.round(rect.top)
   };
+  if (!panel.classList.contains("collapsed")) {
+    const panelRect = panel.getBoundingClientRect();
+    panelLayout.width = Math.round(panelRect.width || rect.width);
+    panelLayout.height = Math.round(panelRect.height || rect.height);
+  }
   callExtension(() => chrome.storage.local.set({ panelLayout })).catch(console.error);
 }
 
@@ -112,8 +125,7 @@ function applyPanelMode() {
   shadow.getElementById("score-page").hidden = hasJobDescription;
   const collapsed = panelMode === "collapsed" || (panelMode === "auto" && !hasJobDescription);
   shadow.querySelector(".panel").classList.toggle("collapsed", collapsed);
-  if (collapsed) applyPanelLayout();
-  else applyPanelLayout();
+  applyPanelLayout();
   const toggle = shadow.getElementById("toggle");
   toggle.textContent = collapsed ? "+" : "−";
   toggle.title = collapsed ? "Expand" : "Collapse";
@@ -239,6 +251,7 @@ function enablePanelDragging(host, shadow) {
   const title = shadow.querySelector(".title");
   const toggle = shadow.getElementById("toggle");
   let drag;
+  let resizing;
   let suppressClick = false;
   let positioned = false;
 
@@ -254,8 +267,19 @@ function enablePanelDragging(host, shadow) {
   }
 
   panel.addEventListener("pointerdown", event => {
-    if (!event.isPrimary || event.button !== 0 || drag) return;
+    if (!event.isPrimary || event.button !== 0 || drag || resizing) return;
     suppressClick = false;
+    if (event.target === shadow.querySelector(".resize-handle") && !panel.classList.contains("collapsed")) {
+      const rect = panel.getBoundingClientRect();
+      const hostRect = host.getBoundingClientRect();
+      resizing = { id: event.pointerId, x: event.clientX, y: event.clientY,
+        width: rect.width, height: rect.height, left: hostRect.right - rect.width, top: hostRect.top,
+        target: event.target };
+      panelInteractionActive = true;
+      event.target.setPointerCapture(event.pointerId);
+      event.preventDefault();
+      return;
+    }
     if (event.target === shadow.getElementById("score-page")) return;
     if (!panel.classList.contains("collapsed") && !title.contains(event.target)) return;
     const rect = host.getBoundingClientRect();
@@ -264,11 +288,23 @@ function enablePanelDragging(host, shadow) {
       right: window.innerWidth - rect.right, top: rect.top,
       target: event.target, moved: false
     };
+    panelInteractionActive = true;
     // Capture on the original target so a stationary press still clicks the plus.
     event.target.setPointerCapture(event.pointerId);
   });
 
   panel.addEventListener("pointermove", event => {
+    if (resizing && resizing.id === event.pointerId) {
+      const maxWidth = Math.max(240, Math.min(window.innerWidth - 32, window.innerWidth - resizing.left - 8));
+      const maxHeight = Math.max(180, Math.min(window.innerHeight - 32, window.innerHeight - resizing.top - 8));
+      const width = Math.max(240, Math.min(maxWidth, resizing.width + event.clientX - resizing.x));
+      const height = Math.max(180, Math.min(maxHeight, resizing.height + event.clientY - resizing.y));
+      panel.style.setProperty("width", `${width}px`);
+      panel.style.setProperty("height", `${height}px`);
+      place(window.innerWidth - resizing.left - width, resizing.top);
+      event.preventDefault();
+      return;
+    }
     if (!drag || drag.id !== event.pointerId) return;
     const dx = event.clientX - drag.x;
     const dy = event.clientY - drag.y;
@@ -281,16 +317,24 @@ function enablePanelDragging(host, shadow) {
   });
 
   function finishDrag(event) {
-    if (!drag) {
+    if (resizing) {
+      if (resizing.id !== event.pointerId) return;
+      const { target, id } = resizing;
+      resizing = null;
+      panelInteractionActive = false;
+      if (target.hasPointerCapture(id)) target.releasePointerCapture(id);
       savePanelLayout(host, shadow);
       return;
     }
+    if (!drag) return;
     if (drag.id !== event.pointerId) return;
-    const { target, id } = drag;
+    const { target, id, moved } = drag;
     drag = null;
+    panelInteractionActive = false;
     panel.classList.remove("dragging");
     if (target.hasPointerCapture(id)) target.releasePointerCapture(id);
-    savePanelLayout(host, shadow);
+    if (moved) savePanelLayout(host, shadow);
+    else applyPanelLayout();
   }
   panel.addEventListener("pointerup", finishDrag);
   panel.addEventListener("pointercancel", finishDrag);
@@ -307,9 +351,10 @@ function enablePanelDragging(host, shadow) {
   });
 
   function keepInViewport() {
-    if (!positioned || drag || panelMode === "closed") return;
+    if (!positioned || drag || resizing || panelMode === "closed") return;
     const rect = host.getBoundingClientRect();
     place(window.innerWidth - rect.right, rect.top);
+    savePanelLayout(host, shadow);
   }
   window.addEventListener("resize", keepInViewport);
   panel.addEventListener("transitionend", keepInViewport);
@@ -337,6 +382,7 @@ function createOverlay() {
       }
 
       .panel {
+        box-sizing: border-box;
         width: 302px;
         height: min(620px, calc(100vh - 88px));
         min-width: 240px;
@@ -346,14 +392,13 @@ function createOverlay() {
         display: flex;
         flex-direction: column;
         overflow: hidden;
-        resize: both;
+        position: relative;
         border: 1px solid rgba(29, 49, 82, 0.14);
         border-radius: 18px;
         background: rgba(255, 255, 255, 0.96);
         color: #000000;
         box-shadow: 0 18px 55px rgba(29, 49, 82, 0.22);
         backdrop-filter: blur(16px);
-        transition: width 180ms ease;
       }
 
       .panel.collapsed {
@@ -361,8 +406,19 @@ function createOverlay() {
         height: 48px;
         min-height: 48px;
         max-height: 48px;
-        resize: none;
       }
+
+      .resize-handle {
+        position: absolute;
+        right: 0;
+        bottom: 0;
+        width: 20px;
+        height: 20px;
+        cursor: nwse-resize;
+        touch-action: none;
+        background: linear-gradient(135deg, transparent 55%, #a7b2c2 56%, #a7b2c2 61%, transparent 62%, transparent 72%, #a7b2c2 73%, #a7b2c2 78%, transparent 79%);
+      }
+      .collapsed .resize-handle { display: none; }
 
       .panel.collapsed:has(.score-page:not([hidden])) {
         width: 180px;
@@ -670,6 +726,7 @@ function createOverlay() {
         <button class="more" type="button" aria-controls="missing" aria-expanded="false" hidden>Show more</button>
         <button class="settings" type="button">Manage resume</button>
       </div>
+      <div class="resize-handle" aria-hidden="true"></div>
     </section>
   `;
 
@@ -806,7 +863,7 @@ async function requestModelScore(id, jobText, version) {
 
 async function analyze() {
   if (!hasExtensionContext() || panelMode === "closed") return;
-  if (!isCareerUrl()) {
+  if (!isSupportedUrl()) {
     document.getElementById(HOST_ID)?.remove();
     return;
   }
@@ -849,7 +906,7 @@ async function analyze() {
 
 function scheduleAnalysis() {
   if (contextInvalidated || analysisTimer) return;
-  if (!isCareerUrl()) {
+  if (!isSupportedUrl()) {
     document.getElementById(HOST_ID)?.remove();
     return;
   }
@@ -886,7 +943,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 
 const observer = new MutationObserver(scheduleAnalysis);
 async function initialize() {
-  if (!isCareerUrl()) return;
+  if (!isSupportedUrl()) return;
   const saved = await callExtension(() => chrome.storage.local.get(["panelMode", "selectedModels", "freeModels", "panelLayout"]));
   if (!saved) return;
   selectedModels = saved.selectedModels ?? ['js-similarity'];

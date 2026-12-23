@@ -12,6 +12,7 @@ A Manifest V3 Chrome extension that compares a resume with the job description o
 - Show a collapsible match score and matched or missing keywords at the right edge.
 - Automatically minimize when no job description is detected and expand when one appears.
 - Activate on every HTTP(S) page whose full URL contains `career`, regardless of the website or domain.
+- Continue activating on configured legacy job portals such as LinkedIn, Indeed, Glassdoor, Naukri, and Workday even when their URLs do not contain `career`.
 - Remember the overlay position and expanded size across tabs and reloads.
 - Resize the expanded overlay horizontally or vertically; panel content adapts to smaller sizes.
 - Use **Score this page** when no job description is detected to score the current page's text. The button hides while that page is scored and returns on other pages without a detected description.

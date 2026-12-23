@@ -12,6 +12,7 @@ function element() {
   return {
     style: {
       setProperty: (key, value, priority) => properties.set(key, { value, priority }),
+      removeProperty: key => properties.delete(key),
       getPropertyValue: key => properties.get(key)?.value ?? "",
       getPropertyPriority: key => properties.get(key)?.priority ?? ""
     },
@@ -37,7 +38,7 @@ function element() {
   };
 }
 
-async function setup(savedMode, initialText = "", savedValues = {}) {
+async function setup(savedMode, initialText = "", savedValues = {}, hostname = "www.linkedin.com", href = "https://www.linkedin.com/careers/jobs/first") {
   const requests = [];
   const replies = [];
   let host;
@@ -52,7 +53,7 @@ async function setup(savedMode, initialText = "", savedValues = {}) {
   let messageListener;
   const timers = [];
   const nodes = Object.fromEntries([
-    ".panel", ".title", ".header", "#toggle", "#close", "#score-page", ".settings", ".score", ".score-ring", ".summary", ".matched", ".missing", ".comparison-scores"
+    ".panel", ".title", ".header", ".resize-handle", "#toggle", "#close", "#score-page", ".settings", ".score", ".score-ring", ".summary", ".matched", ".missing", ".comparison-scores"
   ].map(key => [key, element()]));
   nodes[".matched"].nextElementSibling = element();
   nodes[".missing"].nextElementSibling = element();
@@ -61,9 +62,16 @@ async function setup(savedMode, initialText = "", savedValues = {}) {
     querySelectorAll: () => [],
     getElementById: key => nodes[`#${key}`] ?? nodes[`.${key}`]
   };
+  nodes[".panel"].getBoundingClientRect = () => {
+    const border = /box-sizing:\s*border-box/.test(shadow.innerHTML) ? 0 : 2;
+    return {
+      width: (parseFloat(nodes[".panel"].style.getPropertyValue("width")) || 302) + border,
+      height: (parseFloat(nodes[".panel"].style.getPropertyValue("height")) || 620) + border
+    };
+  };
   const storage = { panelMode: savedMode, ...savedValues };
   const context = vm.createContext({
-    location: { hostname: "www.linkedin.com", href: "https://www.linkedin.com/careers/jobs/first" },
+    location: { hostname, href },
     window: { innerWidth: 1000, innerHeight: 800, addEventListener(type, callback) { this[type] = callback; } },
     document: {
       documentElement: { append: node => { host = node; } },
@@ -72,7 +80,7 @@ async function setup(savedMode, initialText = "", savedValues = {}) {
         ...element(),
         remove() { if (host === this) host = undefined; },
         getBoundingClientRect() {
-          const width = nodes[".panel"].classList.contains("collapsed") ? 50 : 304;
+          const width = nodes[".panel"].classList.contains("collapsed") ? 50 : nodes[".panel"].getBoundingClientRect().width;
           const right = context.window.innerWidth - (parseFloat(this.style.getPropertyValue("right")) || 16);
           return { width, height: 50, right, top: parseFloat(this.style.getPropertyValue("top")) || 72 };
         },
@@ -162,6 +170,12 @@ async function setup(savedMode, initialText = "", savedValues = {}) {
     async setMode(mode) { await context.chrome.storage.local.set({ panelMode: mode }); await this.flush(); }
   };
 }
+
+test("legacy Naukri URLs work without career in the address", async () => {
+  const page = await setup("expanded", "Java developer job description", {}, "www.naukri.com", "https://www.naukri.com/job-listings-java-developer");
+  assert.equal(page.host.style.getPropertyValue("display"), "block");
+  assert.equal(page.collapsed, false);
+});
 
 test("automatic panel follows description availability, including SPA navigation", async () => {
   const page = await setup();
@@ -339,6 +353,92 @@ test("AI scoring waits for both a resume and a description", async () => {
   }
 });
 
+test("resizing follows the dragged corner and preserves the opposite edges across tabs", async () => {
+  const page = await setup("expanded", "Job description");
+  const panel = page.nodes[".panel"];
+  const handle = page.nodes[".resize-handle"];
+  const pointer = (x, y) => ({ target: handle, isPrimary: true, button: 0, pointerId: 5, clientX: x, clientY: y, preventDefault() {} });
+  const initialRight = page.host.getBoundingClientRect().right;
+  const initialLeft = initialRight - panel.getBoundingClientRect().width;
+  panel.pointerdown(pointer(900, 600));
+  panel.pointermove(pointer(908, 560));
+  assert.equal(panel.getBoundingClientRect().width, 310);
+  assert.equal(panel.getBoundingClientRect().height, 580);
+  assert.equal(page.host.getBoundingClientRect().right - panel.getBoundingClientRect().width, initialLeft);
+  assert.equal(page.host.getBoundingClientRect().top, 72);
+  panel.pointerup(pointer(908, 560));
+  await page.flush();
+  assert.equal(page.storage.panelLayout.width, 310);
+  assert.equal(page.storage.panelLayout.height, 580);
+  const otherTab = await setup("expanded", "Job description", { panelLayout: page.storage.panelLayout });
+  await otherTab.flush();
+  assert.equal(otherTab.nodes[".panel"].getBoundingClientRect().width, 310);
+  assert.equal(otherTab.host.getBoundingClientRect().right - otherTab.nodes[".panel"].getBoundingClientRect().width, initialLeft);
+  assert.doesNotMatch(page.host.shadowRoot.innerHTML, /transition:\s*width/);
+});
+
+test("dragged position persists and is shared by newly opened tabs", async () => {
+  const page = await setup("expanded");
+  const panel = page.nodes[".panel"];
+  const title = page.nodes[".title"];
+  const pointer = (target, x, y) => ({ target, isPrimary: true, button: 0, pointerId: 4, clientX: x, clientY: y, preventDefault() {} });
+  panel.pointerdown(pointer(title, 800, 90));
+  panel.pointermove(pointer(title, 650, 180));
+  panel.pointerup(pointer(title, 650, 180));
+  await page.flush();
+  const savedLayout = page.storage.panelLayout;
+  assert.equal(savedLayout.right, 166);
+  assert.equal(savedLayout.top, 162);
+  const otherTab = await setup("expanded", "Job description", { panelLayout: savedLayout });
+  assert.equal(otherTab.host.style.getPropertyValue("right"), "166px");
+  assert.equal(otherTab.host.style.getPropertyValue("top"), "162px");
+});
+
+test("background updates do not reset an active drag or resize", async () => {
+  for (const selector of [".title", ".resize-handle"]) {
+    const original = { right: 100, top: 100, width: 302, height: 500 };
+    const page = await setup("expanded", "Job description", { panelLayout: original });
+    const panel = page.nodes[".panel"];
+    const target = page.nodes[selector];
+    const pointer = (x, y) => ({ target, isPrimary: true, button: 0, pointerId: 9, clientX: x, clientY: y, preventDefault() {} });
+    panel.pointerdown(pointer(800, 400));
+    panel.pointermove(pointer(750, 450));
+    const right = page.host.style.getPropertyValue("right");
+    const top = page.host.style.getPropertyValue("top");
+    const width = panel.style.getPropertyValue("width");
+    const height = panel.style.getPropertyValue("height");
+    await page.navigate("Updated job description");
+    await page.setValues({ panelLayout: original });
+    assert.equal(page.host.style.getPropertyValue("right"), right);
+    assert.equal(page.host.style.getPropertyValue("top"), top);
+    assert.equal(panel.style.getPropertyValue("width"), width);
+    assert.equal(panel.style.getPropertyValue("height"), height);
+    panel.pointerup(pointer(750, 450));
+    await page.navigate("Another job description");
+    assert.equal(page.host.style.getPropertyValue("right"), right);
+    assert.equal(page.host.style.getPropertyValue("top"), top);
+    assert.equal(panel.style.getPropertyValue("width"), width);
+    assert.equal(panel.style.getPropertyValue("height"), height);
+  }
+});
+
+test("moving the collapsed panel saves its position without losing expanded dimensions", async () => {
+  const page = await setup("collapsed", "", { panelLayout: { right: 100, top: 100, width: 400, height: 450 } });
+  const panel = page.nodes[".panel"];
+  const target = page.nodes[".header"];
+  const pointer = (x, y) => ({ target, isPrimary: true, button: 0, pointerId: 8, clientX: x, clientY: y, preventDefault() {} });
+  panel.pointerdown(pointer(800, 100));
+  panel.pointermove(pointer(700, 150));
+  panel.pointerup(pointer(700, 150));
+  await page.navigate("Updated job description");
+  assert.equal(page.storage.panelLayout.right, 200);
+  assert.equal(page.storage.panelLayout.top, 150);
+  assert.equal(page.storage.panelLayout.width, 400);
+  assert.equal(page.storage.panelLayout.height, 450);
+  assert.equal(page.host.style.getPropertyValue("right"), "200px");
+  assert.equal(page.host.style.getPropertyValue("top"), "150px");
+});
+
 test("expanded panel drags from its title and ignores content and toggle presses", async () => {
   const page = await setup("expanded");
   const panel = page.nodes[".panel"];
@@ -386,7 +486,7 @@ test("collapsed plus and its surrounding area drag without expanding and stay on
     await page.flush();
     assert.equal(page.collapsed, false);
     panel.transitionend();
-    assert.equal(page.host.style.getPropertyValue("right"), "688px");
+    assert.equal(page.host.style.getPropertyValue("right"), "690px");
   }
 });
 

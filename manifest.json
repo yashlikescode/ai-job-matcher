@@ -9,6 +9,18 @@
   ],
   "host_permissions": [
     "<all_urls>",
+    "*://*.linkedin.com/*",
+    "*://*.indeed.com/*",
+    "*://*.glassdoor.com/*",
+    "*://*.naukri.com/*",
+    "*://*.monster.com/*",
+    "*://*.ziprecruiter.com/*",
+    "*://*.wellfound.com/*",
+    "*://*.workday.com/*",
+    "*://*.myworkdayjobs.com/*",
+    "*://*.greenhouse.io/*",
+    "*://*.lever.co/*",
+    "*://*.smartrecruiters.com/*",
     "https://openrouter.ai/*"
   ],
   "options_page": "dist/options.html",
@@ -27,7 +39,19 @@
   "content_scripts": [
     {
       "matches": [
-        "<all_urls>"
+        "<all_urls>",
+        "*://*.linkedin.com/*",
+        "*://*.indeed.com/*",
+        "*://*.glassdoor.com/*",
+        "*://*.naukri.com/*",
+        "*://*.monster.com/*",
+        "*://*.ziprecruiter.com/*",
+        "*://*.wellfound.com/*",
+        "*://*.workday.com/*",
+        "*://*.myworkdayjobs.com/*",
+        "*://*.greenhouse.io/*",
+        "*://*.lever.co/*",
+        "*://*.smartrecruiters.com/*"
       ],
       "js": [
         "dist/content.js"
@@ -41,7 +65,19 @@
         "dist/vendor/pdf.worker.mjs"
       ],
       "matches": [
-        "<all_urls>"
+        "<all_urls>",
+        "*://*.linkedin.com/*",
+        "*://*.indeed.com/*",
+        "*://*.glassdoor.com/*",
+        "*://*.naukri.com/*",
+        "*://*.monster.com/*",
+        "*://*.ziprecruiter.com/*",
+        "*://*.wellfound.com/*",
+        "*://*.workday.com/*",
+        "*://*.myworkdayjobs.com/*",
+        "*://*.greenhouse.io/*",
+        "*://*.lever.co/*",
+        "*://*.smartrecruiters.com/*"
       ]
     },
     {

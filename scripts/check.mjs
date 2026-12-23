@@ -26,6 +26,23 @@ if (manifest.manifest_version !== 3) throw new Error("Manifest V3 is required.")
 if (manifest.version !== "1.1.0") throw new Error("Release version must be 1.1.0.");
 if (!manifest.host_permissions?.includes("<all_urls>")) throw new Error("All-URL host permission missing.");
 if (!manifest.content_scripts?.[0]?.matches?.includes("<all_urls>")) throw new Error("Career pages on every website must be injectable.");
+for (const host of [
+  "*://*.linkedin.com/*",
+  "*://*.indeed.com/*",
+  "*://*.glassdoor.com/*",
+  "*://*.naukri.com/*",
+  "*://*.monster.com/*",
+  "*://*.ziprecruiter.com/*",
+  "*://*.wellfound.com/*",
+  "*://*.workday.com/*",
+  "*://*.myworkdayjobs.com/*",
+  "*://*.greenhouse.io/*",
+  "*://*.lever.co/*",
+  "*://*.smartrecruiters.com/*"
+]) {
+  if (!manifest.host_permissions?.includes(host)) throw new Error(`Previously configured host permission missing: ${host}`);
+  if (!manifest.content_scripts[0].matches.includes(host)) throw new Error(`Previously configured content script match missing: ${host}`);
+}
 if (!manifest.content_scripts?.length) throw new Error("No content script configured.");
 if (!manifest.options_page) throw new Error("No options page configured.");
 if (!manifest.action || manifest.action.default_popup) throw new Error("A toolbar action without a popup is required to restore the panel and open settings.");

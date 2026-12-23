@@ -1,0 +1,909 @@
+import { calculateMatch } from "./shared.js";
+
+const IS_NAUKRI = /(^|\.)naukri\.com$/.test(location.hostname);
+const IS_LINKEDIN = /(^|\.)linkedin\.com$/.test(location.hostname);
+const HOST_ID = "ai-job-match-root";
+const ANALYSIS_DELAY = 900;
+const isCareerUrl = () => /career/i.test(location.href);
+let analysisTimer;
+let lastText = null;
+let panelMode = "auto";
+let hasJobDescription = false;
+let manualPageUrl = null;
+let analysisVersion = 0;
+let selectedModels = ['js-similarity'];
+let availableModels = [];
+let scoreVersion = 0;
+let latestMatch;
+let latestHasResume = false;
+const modelResults = new Map();
+let contextInvalidated = false;
+let overlayHost;
+let panelLayout;
+
+function stopInvalidatedContext() {
+  contextInvalidated = true;
+  clearTimeout(analysisTimer);
+  analysisTimer = null;
+  observer.disconnect();
+  analysisVersion++;
+  scoreVersion++;
+  overlayHost?.remove();
+}
+
+function hasExtensionContext() {
+  if (contextInvalidated) return false;
+  try {
+    if (chrome.runtime?.id) return true;
+  } catch {
+    // Accessing runtime itself can fail after an extension reload.
+  }
+  stopInvalidatedContext();
+  return false;
+}
+
+function applyPanelLayout(layout = panelLayout) {
+  if (!layout) return;
+  const host = document.getElementById(HOST_ID);
+  if (!host) return;
+  const shadow = host.shadowRoot;
+  if (!shadow) return;
+  const panel = shadow.querySelector(".panel");
+  if (!panel.classList.contains("collapsed")) {
+    if (Number.isFinite(layout.width)) {
+      panel.style.setProperty("width", `${layout.width}px`);
+    }
+    if (Number.isFinite(layout.height)) {
+      panel.style.setProperty("height", `${layout.height}px`);
+    }
+  } else {
+    panel.style.removeProperty("width");
+    panel.style.removeProperty("height");
+  }
+  if (Number.isFinite(layout.right) && Number.isFinite(layout.top)) {
+    const rect = host.getBoundingClientRect();
+    const maxRight = Math.max(8, window.innerWidth - rect.width - 8);
+    const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+    host.style.setProperty("right", `${Math.max(8, Math.min(layout.right, maxRight))}px`, "important");
+    host.style.setProperty("top", `${Math.max(8, Math.min(layout.top, maxTop))}px`, "important");
+    host.style.setProperty("left", "auto", "important");
+    host.style.setProperty("bottom", "auto", "important");
+  }
+}
+
+function savePanelLayout(host, shadow) {
+  if (!hasExtensionContext()) return;
+  const panel = shadow.querySelector(".panel");
+  if (panel.classList.contains("collapsed")) return;
+  const rect = host.getBoundingClientRect();
+  panelLayout = {
+    right: Math.round(window.innerWidth - rect.right),
+    top: Math.round(rect.top),
+    width: Math.round(rect.width),
+    height: Math.round(rect.height)
+  };
+  callExtension(() => chrome.storage.local.set({ panelLayout })).catch(console.error);
+}
+
+async function callExtension(operation) {
+  if (!hasExtensionContext()) return;
+  try {
+    const result = await operation();
+    if (!hasExtensionContext()) return;
+    return result;
+  } catch (error) {
+    if (/extension context invalidated/i.test(error?.message ?? '') || !hasExtensionContext()) {
+      stopInvalidatedContext();
+      return;
+    }
+    throw error;
+  }
+}
+
+function applyPanelMode() {
+  const host = document.getElementById(HOST_ID);
+  if (!host) return;
+  // Use an inline important rule so a portal's CSS cannot reveal a closed panel.
+  const display = panelMode === "closed" ? "none" : "block";
+  if (host.style.getPropertyValue("display") !== display || host.style.getPropertyPriority("display") !== "important") {
+    host.style.setProperty("display", display, "important");
+  }
+  const shadow = host.shadowRoot;
+  shadow.getElementById("score-page").hidden = hasJobDescription;
+  const collapsed = panelMode === "collapsed" || (panelMode === "auto" && !hasJobDescription);
+  shadow.querySelector(".panel").classList.toggle("collapsed", collapsed);
+  if (collapsed) applyPanelLayout();
+  else applyPanelLayout();
+  const toggle = shadow.getElementById("toggle");
+  toggle.textContent = collapsed ? "+" : "−";
+  toggle.title = collapsed ? "Expand" : "Collapse";
+  toggle.setAttribute("aria-label", collapsed ? "Expand match panel" : "Collapse match panel");
+  toggle.setAttribute("aria-expanded", String(!collapsed));
+}
+
+function savePanelMode(mode) {
+  if (!hasExtensionContext()) return;
+  panelMode = mode;
+  applyPanelMode();
+  callExtension(() => chrome.storage.local.set({ panelMode: mode })).catch(console.error);
+}
+
+function getNaukriDescription() {
+  // Naukri appends build-specific hashes to its CSS classes.
+  const header = document.getElementById("job_header");
+  if (!header) return "";
+
+  const sections = document.querySelectorAll('section[class*="styles_job-desc-container__"]');
+  for (const section of sections) {
+    if (!(header.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+    if (!section.getClientRects().length) continue;
+    const body = section.querySelector('[class*="styles_JDC__dang-inner-html__"]');
+    // Require the description body, but read the whole job section: candidate
+    // requirements and Key Skills are siblings of this body on Naukri.
+    if (!body?.getClientRects().length) return "";
+    const clone = section.cloneNode(true);
+    clone.querySelectorAll('button, [role="button"], script, style, svg, [hidden], [aria-hidden="true"]').forEach(node => node.remove());
+    // Inline skill chips can have no whitespace between them in textContent.
+    for (const node of clone.querySelectorAll("br, p, li, div, h2, h3, h4, a, span")) {
+      node.before(" ");
+      node.after(" ");
+    }
+    // Stay inside this section so recommended jobs cannot affect the score.
+    return clone.textContent.replace(/\.+(?=\s|$)/g, "").replace(/\s+/g, " ").trim().slice(0, 40_000);
+  }
+  return "";
+}
+
+function getLinkedInDescription() {
+  const visible = node => node?.getClientRects().length &&
+    !node.closest('[hidden], [aria-hidden="true"]') && getComputedStyle(node).visibility === "visible";
+
+  // The heading wrapper and text wrapper are siblings. Other expandable boxes
+  // on the page can contain company information or suggested jobs.
+  for (const heading of document.querySelectorAll("h2")) {
+    if (!/^about\s+the\s+job$/i.test(heading.textContent.trim()) || !visible(heading)) continue;
+    const wrapper = heading.parentElement.nextElementSibling;
+    const box = wrapper?.querySelector('[data-testid="expandable-text-box"]');
+    if (visible(box)) return linkedInText(box);
+  }
+
+  // Older LinkedIn layouts use a dedicated description container.
+  const legacy = document.querySelectorAll(
+    ".jobs-description__text, .jobs-description__content, .description__text .show-more-less-html__markup"
+  );
+  const body = Array.from(legacy).find(visible);
+  return body ? linkedInText(body) : "";
+}
+
+function linkedInText(body) {
+  const clone = body.cloneNode(true);
+  clone.querySelectorAll('button, [role="button"], [data-testid="expandable-text-button"], script, style, svg, [hidden], [aria-hidden="true"]').forEach(node => node.remove());
+  // Detached textContent includes the full collapsed description but loses block breaks.
+  for (const block of clone.querySelectorAll("br, p, li, div, h2, h3, h4")) {
+    block.before(" ");
+    block.after(" ");
+  }
+  return clone.textContent.replace(/\.+(?=\s|$)/g, "").replace(/\s+/g, " ").trim().slice(0, 40_000);
+}
+
+function getJobText() {
+  if (IS_LINKEDIN) return getLinkedInDescription();
+  if (IS_NAUKRI) return getNaukriDescription();
+
+  const selectors = [
+    "[data-testid='job-description']",
+    "#jobDescriptionText",
+    ".jobs-description__text",
+    "#job-description",
+    ".job-description",
+    ".job-description-text",
+    ".description__text",
+    ".jobs-description__content",
+    "[data-job-description]",
+    "article",
+    "main"
+  ];
+
+  const element = selectors
+    .map((selector) => document.querySelector(selector))
+    .find((candidate) => candidate && candidate.textContent.trim().length > 250);
+
+  if (!element) return "";
+
+  const clone = element.cloneNode(true);
+  clone.querySelectorAll("script, style, noscript, svg, form, button").forEach((node) => node.remove());
+  return clone.textContent.replace(/\s+/g, " ").trim().slice(0, 40_000);
+}
+
+function getPageText() {
+  if (!document.body) return "";
+  const clone = document.body.cloneNode(true);
+  clone.querySelectorAll(`#${HOST_ID}, script, style, noscript, svg, form, button, [hidden], [aria-hidden="true"]`)
+    .forEach(node => node.remove());
+  for (const node of clone.querySelectorAll("br, p, li, div, section, article, h1, h2, h3, h4")) {
+    node.before(" ");
+    node.after(" ");
+  }
+  return clone.textContent.replace(/\s+/g, " ").trim().slice(0, 40_000);
+}
+
+function scorePage() {
+  if (!hasExtensionContext() || hasJobDescription) return;
+  manualPageUrl = location.href;
+  lastText = null;
+  analyze().catch(console.error);
+}
+
+function enablePanelDragging(host, shadow) {
+  const panel = shadow.querySelector(".panel");
+  const title = shadow.querySelector(".title");
+  const toggle = shadow.getElementById("toggle");
+  let drag;
+  let suppressClick = false;
+  let positioned = false;
+
+  function place(right, top) {
+    const { width, height } = host.getBoundingClientRect();
+    const maxRight = Math.max(8, window.innerWidth - width - 8);
+    const maxTop = Math.max(8, window.innerHeight - height - 8);
+    host.style.setProperty("right", `${Math.max(8, Math.min(right, maxRight))}px`, "important");
+    host.style.setProperty("top", `${Math.max(8, Math.min(top, maxTop))}px`, "important");
+    host.style.setProperty("left", "auto", "important");
+    host.style.setProperty("bottom", "auto", "important");
+    positioned = true;
+  }
+
+  panel.addEventListener("pointerdown", event => {
+    if (!event.isPrimary || event.button !== 0 || drag) return;
+    suppressClick = false;
+    if (event.target === shadow.getElementById("score-page")) return;
+    if (!panel.classList.contains("collapsed") && !title.contains(event.target)) return;
+    const rect = host.getBoundingClientRect();
+    drag = {
+      id: event.pointerId, x: event.clientX, y: event.clientY,
+      right: window.innerWidth - rect.right, top: rect.top,
+      target: event.target, moved: false
+    };
+    // Capture on the original target so a stationary press still clicks the plus.
+    event.target.setPointerCapture(event.pointerId);
+  });
+
+  panel.addEventListener("pointermove", event => {
+    if (!drag || drag.id !== event.pointerId) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+    drag.moved = true;
+    suppressClick = true;
+    panel.classList.toggle("dragging", true);
+    event.preventDefault();
+    place(drag.right - dx, drag.top + dy);
+  });
+
+  function finishDrag(event) {
+    if (!drag || drag.id !== event.pointerId) return;
+    const { target, id } = drag;
+    drag = null;
+    panel.classList.remove("dragging");
+    if (target.hasPointerCapture(id)) target.releasePointerCapture(id);
+    savePanelLayout(host, shadow);
+  }
+  panel.addEventListener("pointerup", finishDrag);
+  panel.addEventListener("pointercancel", finishDrag);
+  panel.addEventListener("lostpointercapture", finishDrag);
+  panel.addEventListener("click", event => {
+    if (!suppressClick || event.detail === 0) return;
+    suppressClick = false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
+  // The padding around the plus is part of the collapsed control too.
+  shadow.querySelector(".header").addEventListener("click", event => {
+    if (panel.classList.contains("collapsed") && event.target !== toggle && event.target !== shadow.getElementById("score-page")) toggle.click();
+  });
+
+  function keepInViewport() {
+    if (!positioned || drag || panelMode === "closed") return;
+    const rect = host.getBoundingClientRect();
+    place(window.innerWidth - rect.right, rect.top);
+  }
+  window.addEventListener("resize", keepInViewport);
+  panel.addEventListener("transitionend", keepInViewport);
+  panel.addEventListener("pointerup", event => {
+    if (!drag) savePanelLayout(host, shadow);
+  });
+}
+
+function createOverlay() {
+  if (document.getElementById(HOST_ID)) return document.getElementById(HOST_ID).shadowRoot;
+
+  const host = document.createElement("div");
+  overlayHost = host;
+  host.id = HOST_ID;
+  document.documentElement.append(host);
+
+  const shadow = host.attachShadow({ mode: "open" });
+  shadow.innerHTML = `
+    <style>
+      :host {
+        all: initial;
+        display: block;
+        position: fixed;
+        top: 72px;
+        right: 16px;
+        z-index: 2147483647;
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+
+      .panel {
+        width: 302px;
+        height: min(620px, calc(100vh - 88px));
+        min-width: 240px;
+        min-height: 180px;
+        max-width: calc(100vw - 32px);
+        max-height: calc(100vh - 32px);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        resize: both;
+        border: 1px solid rgba(29, 49, 82, 0.14);
+        border-radius: 18px;
+        background: rgba(255, 255, 255, 0.96);
+        color: #000000;
+        box-shadow: 0 18px 55px rgba(29, 49, 82, 0.22);
+        backdrop-filter: blur(16px);
+        transition: width 180ms ease;
+      }
+
+      .panel.collapsed {
+        width: 48px;
+        height: 48px;
+        min-height: 48px;
+        max-height: 48px;
+        resize: none;
+      }
+
+      .panel.collapsed:has(.score-page:not([hidden])) {
+        width: 180px;
+        max-width: calc(100vw - 32px);
+      }
+
+      .score-page {
+        width: auto;
+        flex-basis: 100%;
+        order: 3;
+        margin-bottom: 10px;
+        padding: 0 10px;
+        font-size: 12px;
+        font-weight: 700;
+        white-space: nowrap;
+      }
+
+      .score-page[hidden] { display: none; }
+
+      .collapsed .score-page {
+        flex-basis: auto;
+        order: 0;
+        margin-bottom: 0;
+      }
+
+      .header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        min-height: 48px;
+        padding: 0 10px 0 15px;
+        border-bottom: 1px solid #e3eaf5;
+      }
+
+      .title {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        white-space: nowrap;
+        font-size: 13px;
+        font-weight: 800;
+        letter-spacing: -0.01em;
+        cursor: grab;
+        user-select: none;
+        touch-action: none;
+      }
+
+      .brand-logo {
+        width: 24px;
+        height: 24px;
+        flex: none;
+        border-radius: 5px;
+        pointer-events: none;
+      }
+
+      button {
+        display: grid;
+        place-items: center;
+        width: 30px;
+        height: 30px;
+        border: 0;
+        border-radius: 9px;
+        background: #eef4fe;
+        color: #000000;
+        cursor: pointer;
+        font: inherit;
+        font-size: 18px;
+      }
+
+      .close {
+        box-sizing: border-box;
+        position: absolute;
+        top: -6px;
+        right: -6px;
+        width: 18px;
+        height: 18px;
+        padding: 0;
+        border: 2px solid white;
+        border-radius: 50%;
+        background: #e34b61;
+        color: white;
+        font-size: 14px;
+        line-height: 1;
+        box-shadow: 0 2px 6px rgba(29, 49, 82, 0.2);
+      }
+
+      .close svg {
+        display: block;
+        width: 10px;
+        height: 10px;
+        pointer-events: none;
+      }
+
+      button:focus-visible {
+        outline: 2px solid #4287f5;
+        outline-offset: 2px;
+      }
+
+      .content {
+        padding: 16px;
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        box-sizing: border-box;
+      }
+
+      .score-row {
+        display: grid;
+        grid-template-columns: minmax(82px, 82px) minmax(0, 1fr);
+        gap: 15px;
+        align-items: center;
+      }
+
+      .score-ring {
+        display: grid;
+        place-items: center;
+        width: 82px;
+        height: 82px;
+        border-radius: 50%;
+        background: conic-gradient(#4287f5 var(--score), #dce6f7 0);
+        position: relative;
+      }
+
+      .score-ring::after {
+        content: "";
+        position: absolute;
+        inset: 7px;
+        border-radius: inherit;
+        background: #fff;
+      }
+
+      .score {
+        z-index: 1;
+        font-size: 24px;
+        font-weight: 850;
+        letter-spacing: -0.06em;
+      }
+
+      .score-label {
+        margin: 0 0 4px;
+        color: #000000;
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+      }
+
+      .summary {
+        margin: 0;
+        font-size: 13px;
+        line-height: 1.45;
+      }
+
+      .comparison-scores {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
+        gap: 12px 8px;
+        margin-top: 16px;
+      }
+      .comparison-scores:empty { display: none; }
+      .model-score { text-align: center; min-width: 0; }
+      .model-ring {
+        display: grid; place-items: center; width: 64px; height: 64px;
+        margin: 0 auto 6px; border-radius: 50%;
+        background:
+          radial-gradient(closest-side, #fff calc(100% - 3px), transparent calc(100% - 3px)),
+          conic-gradient(#4287f5 var(--score, 0%), #cddffc 0);
+        font-size: 17px; font-weight: 800; color: #4287f5;
+      }
+      .model-name { font-size: 10px; font-weight: 700; overflow-wrap: anywhere; }
+      .model-status { margin-top: 4px; font-size: 10px; line-height: 1.4; color: #000000; overflow-wrap: anywhere; }
+      .retry { width: auto; height: auto; margin: 5px auto 0; padding: 4px 8px; font-size: 10px; }
+      .divider {
+        height: 1px;
+        margin: 15px 0;
+        background: #e5ebf5;
+      }
+
+      .section-title {
+        margin: 0 0 8px;
+        color: #000000;
+        font-size: 10px;
+        font-weight: 800;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+      }
+
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        min-height: 24px;
+      }
+
+      .chip {
+        padding: 5px 8px;
+        border-radius: 999px;
+        background: #e7f4ef;
+        color: #095f58;
+        font-size: 11px;
+        font-weight: 700;
+      }
+
+      .chip.missing {
+        background: #fdf0ef;
+        color: #a33a31;
+      }
+
+      .empty {
+        color: #000000;
+        font-size: 11px;
+      }
+
+      .chips:not(.expanded) .chip:nth-child(n+9),
+      .more[hidden] {
+        display: none;
+      }
+
+      .more {
+        width: auto;
+        height: 26px;
+        margin-top: 4px;
+        padding: 0;
+        background: transparent;
+        color: #4287f5;
+        font-size: 12px;
+        font-weight: 700;
+      }
+
+      .more:hover { text-decoration: underline; }
+      .chip { overflow-wrap: anywhere; }
+
+      .settings {
+        display: block;
+        width: auto;
+        margin-top: 14px;
+        border: 0;
+        background: transparent;
+        color: #4287f5;
+        font-size: 11px;
+        font-weight: 800;
+        cursor: pointer;
+      }
+
+      .collapsed .header {
+        padding: 0 9px;
+      }
+
+      .panel.collapsed,
+      .collapsed #toggle {
+        cursor: grab;
+        user-select: none;
+        touch-action: none;
+      }
+
+      .panel.dragging,
+      .panel.dragging * {
+        cursor: grabbing;
+      }
+
+      .collapsed .title,
+      .collapsed .content {
+        display: none;
+      }
+
+      @media (max-width: 720px) {
+        :host {
+          top: auto;
+          right: 10px;
+          bottom: 10px;
+        }
+
+        .panel {
+          width: min(302px, calc(100vw - 20px));
+        }
+      }
+    </style>
+    <button id="close" class="close" type="button" aria-label="Close match panel" title="Close panel. Click AI Job Matcher in the browser toolbar to reopen."><svg viewBox="0 0 10 10" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 2L8 8M8 2L2 8" /></svg></button>
+    <section class="panel collapsed" aria-label="AI Job Matcher">
+      <div class="header">
+        <div class="title"><img class="brand-logo" src="${chrome.runtime.getURL('assets/icons/icon-32.png')}" srcset="${chrome.runtime.getURL('assets/icons/icon-64.png')} 2x" width="24" height="24" alt="">AI Job Matcher</div>
+        <button id="score-page" class="score-page" type="button" hidden>Score this page</button>
+        <button id="toggle" type="button" aria-label="Expand match panel" aria-expanded="false" title="Expand">+</button>
+      </div>
+      <div class="content">
+        <div class="score-row">
+          <div class="score-ring" style="--score: 0%">
+            <span class="score">0%</span>
+          </div>
+          <div>
+            <p class="score-label">Keyword match</p>
+            <p class="summary">Upload your resume to begin.</p>
+          </div>
+        </div>
+        <div class="comparison-scores" aria-label="Selected match scores" aria-live="polite"></div>
+        <div class="divider"></div>
+        <p class="section-title">Matched skills</p>
+        <div id="matched" class="chips matched"><span class="empty">No data yet</span></div>
+        <button class="more" type="button" aria-controls="matched" aria-expanded="false" hidden>Show more</button>
+        <div class="divider"></div>
+        <p class="section-title">Missing skills</p>
+        <div id="missing" class="chips missing"><span class="empty">No data yet</span></div>
+        <button class="more" type="button" aria-controls="missing" aria-expanded="false" hidden>Show more</button>
+        <button class="settings" type="button">Manage resume</button>
+      </div>
+    </section>
+  `;
+
+  enablePanelDragging(host, shadow);
+  applyPanelLayout();
+
+  for (const button of shadow.querySelectorAll(".more")) {
+    const list = shadow.getElementById(button.getAttribute("aria-controls"));
+    button.addEventListener("click", () => {
+      const expanded = list.classList.toggle("expanded");
+      button.setAttribute("aria-expanded", String(expanded));
+      button.textContent = expanded ? "Show less" : "Show more";
+    });
+  }
+
+  shadow.getElementById("toggle").addEventListener("click", () => {
+    const collapsed = shadow.querySelector(".panel").classList.contains("collapsed");
+    savePanelMode(collapsed ? "expanded" : "collapsed");
+  });
+  shadow.getElementById("close").addEventListener("click", () => savePanelMode("closed"));
+  shadow.getElementById("score-page").addEventListener("click", scorePage);
+  applyPanelMode();
+
+  shadow.querySelector(".settings").addEventListener("click", () => {
+    callExtension(() => chrome.runtime.sendMessage({ type: "OPEN_OPTIONS" })).catch(console.error);
+  });
+
+  return shadow;
+}
+
+function renderKeywords(list, items, placeholder) {
+  const button = list.nextElementSibling;
+  button.hidden = items.length <= 8;
+  if (button.hidden) {
+    list.classList.remove("expanded");
+    button.setAttribute("aria-expanded", "false");
+    button.textContent = "Show more";
+  }
+  list.replaceChildren();
+  if (!items.length) {
+    const empty = document.createElement("span");
+    empty.className = "empty";
+    empty.textContent = placeholder;
+    list.append(empty);
+    return;
+  }
+  for (const { keyword, label } of items) {
+    const chip = document.createElement("span");
+    chip.className = "chip " + list.id;
+    chip.textContent = label ?? keyword;
+    list.append(chip);
+  }
+}
+
+function renderMatch(match, hasResume) {
+  const shadow = createOverlay();
+  const scoreRing = shadow.querySelector(".score-ring");
+  const score = shadow.querySelector(".score");
+  const summary = shadow.querySelector(".summary");
+  const matched = shadow.querySelector(".matched");
+  const missing = shadow.querySelector(".missing");
+
+  scoreRing.style.setProperty("--score", `${match.score}%`);
+  score.textContent = `${match.score}%`;
+
+  if (!hasResume) {
+    summary.textContent = "Upload your resume to begin.";
+    renderKeywords(matched, [], "No resume uploaded");
+    renderKeywords(missing, [], "No resume uploaded");
+    return;
+  }
+
+  if (!match.jobKeywordCount) {
+    score.textContent = "—";
+    summary.textContent = "No recognized skills found in this job description.";
+    renderKeywords(matched, [], "No recognized skills");
+    renderKeywords(missing, [], "No recognized skills");
+    return;
+  }
+
+  const label = match.score >= 75 ? "Strong alignment" : match.score >= 50 ? "Good foundation" : "Room to improve";
+  summary.textContent = `${label} · ${match.matched.length} of ${match.jobKeywordCount} job skills found.`;
+  renderKeywords(matched, match.matched, "No direct matches found");
+  renderKeywords(missing, match.missing, "No major gaps found");
+}
+
+function renderModelScores() {
+  const shadow = createOverlay();
+  const container = shadow.querySelector('.comparison-scores');
+  container.replaceChildren();
+  for (const id of selectedModels.filter(id => id !== 'js-similarity')) {
+    const card = document.createElement('div');
+    card.className = 'model-score';
+    const ring = document.createElement('div');
+    ring.className = 'model-ring';
+    const name = document.createElement('div');
+    name.className = 'model-name';
+    name.textContent = availableModels.find(model => model.id === id)?.name ?? id;
+    const status = document.createElement('div');
+    status.className = 'model-status';
+    const result = modelResults.get(id);
+    const value = result?.score;
+    ring.style.setProperty('--score', `${Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0}%`);
+    ring.textContent = typeof value === 'number' ? `${value}%` : result?.loading ? '…' : '—';
+    status.textContent = !latestHasResume ? 'Upload a resume' : !hasJobDescription ? 'Waiting for a job' : result?.error ?? (result?.loading ? 'Scoring…' : '');
+    card.append(ring, name, status);
+    if (result?.error && latestHasResume && hasJobDescription) {
+      const retry = document.createElement('button');
+      retry.className = 'retry';
+      retry.textContent = 'Retry';
+      retry.addEventListener('click', () => requestModelScore(id, lastText, scoreVersion));
+      card.append(retry);
+    }
+    container.append(card);
+  }
+}
+
+async function requestModelScore(id, jobText, version) {
+  if (!hasExtensionContext()) return;
+  modelResults.set(id, { loading: true });
+  renderModelScores();
+  let result;
+  try {
+    result = await callExtension(() => chrome.runtime.sendMessage({ type: 'SCORE_MODEL', model: id, jobText }));
+    if (contextInvalidated) return;
+    if (!result || (!result.error && typeof result.score !== 'number')) throw new Error('No score received. Try again.');
+  } catch (error) {
+    result = { error: error.message };
+  }
+  if (version !== scoreVersion || panelMode === 'closed') return;
+  modelResults.set(id, result);
+  renderModelScores();
+}
+
+async function analyze() {
+  if (!hasExtensionContext() || panelMode === "closed") return;
+  if (!isCareerUrl()) {
+    document.getElementById(HOST_ID)?.remove();
+    return;
+  }
+  const version = ++analysisVersion;
+  if (manualPageUrl !== location.href) manualPageUrl = null;
+  const jobText = getJobText() || (manualPageUrl !== null ? getPageText() : "");
+  hasJobDescription = Boolean(jobText);
+  applyPanelMode();
+  if (jobText === lastText && document.getElementById(HOST_ID)) return;
+  lastText = jobText;
+
+  const saved = await callExtension(() => chrome.storage.local.get("resume"));
+  if (!saved) return;
+  const { resume } = saved;
+  if (version !== analysisVersion || panelMode === "closed") return;
+  latestHasResume = Boolean(resume?.text);
+  const currentScoreVersion = ++scoreVersion;
+  modelResults.clear();
+  if (!jobText) {
+    latestMatch = null;
+    const shadow = createOverlay();
+    shadow.querySelector(".score").textContent = "—";
+    shadow.querySelector(".score-ring").style.setProperty("--score", "0%");
+    shadow.querySelector(".summary").textContent = resume
+      ? "Waiting for a job description." : "Upload your resume to begin.";
+    renderKeywords(shadow.getElementById("matched"), [], "No data yet");
+    renderKeywords(shadow.getElementById("missing"), [], "No data yet");
+    renderModelScores();
+    return;
+  }
+  latestMatch = calculateMatch(resume?.text ?? "", jobText);
+  renderMatch(latestMatch, latestHasResume);
+  renderModelScores();
+  if (latestHasResume) {
+    for (const id of selectedModels.filter(id => id !== 'js-similarity')) {
+      requestModelScore(id, jobText, currentScoreVersion);
+    }
+  }
+}
+
+function scheduleAnalysis() {
+  if (contextInvalidated || analysisTimer) return;
+  if (!isCareerUrl()) {
+    document.getElementById(HOST_ID)?.remove();
+    return;
+  }
+  analysisTimer = setTimeout(() => {
+    analysisTimer = null;
+    analyze().catch(console.error);
+  }, ANALYSIS_DELAY);
+}
+
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (!hasExtensionContext()) return;
+  if (areaName !== "local") return;
+  if (changes.panelLayout) {
+    panelLayout = changes.panelLayout.newValue ?? null;
+    applyPanelLayout(panelLayout);
+  }
+  if (changes.panelMode) {
+    panelMode = changes.panelMode.newValue ?? "auto";
+    if (panelMode !== "closed") createOverlay();
+    applyPanelMode();
+  }
+  if (changes.selectedModels) selectedModels = changes.selectedModels.newValue ?? ['js-similarity'];
+  if (changes.freeModels) {
+    availableModels = changes.freeModels.newValue ?? [];
+    if (panelMode !== 'closed') renderModelScores();
+  }
+  if (changes.resume || changes.panelMode || changes.selectedModels || changes.openRouterApiKey) {
+    scoreVersion++;
+    analysisVersion++;
+    lastText = null;
+    scheduleAnalysis();
+  }
+});
+
+const observer = new MutationObserver(scheduleAnalysis);
+async function initialize() {
+  if (!isCareerUrl()) return;
+  const saved = await callExtension(() => chrome.storage.local.get(["panelMode", "selectedModels", "freeModels", "panelLayout"]));
+  if (!saved) return;
+  selectedModels = saved.selectedModels ?? ['js-similarity'];
+  availableModels = saved.freeModels ?? [];
+  panelMode = saved.panelMode ?? "auto";
+  panelLayout = saved.panelLayout ?? null;
+  // A disconnected script can leave its old overlay behind after an update.
+  document.getElementById(HOST_ID)?.remove();
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message?.type === "PING_CONTENT" && hasExtensionContext()) sendResponse({ ok: true });
+  });
+  observer.observe(document.documentElement, {
+    childList: true, subtree: true, characterData: true, attributes: true,
+    attributeFilter: ["class", "style", "hidden", "aria-hidden"]
+  });
+  // Do not flash the panel on reload after a permanent close.
+  if (panelMode !== "closed") createOverlay();
+  await analyze();
+}
+
+initialize().catch(console.error);

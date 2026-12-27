@@ -1,3 +1,12 @@
+@font-face {
+  font-family: Inter;
+  src: url("../assets/fonts/inter-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+button, input, textarea, select { font-family: inherit; }
+
 :root {
   color-scheme: light;
   --ink: #4287f5;
@@ -131,7 +140,7 @@ h2 {
 .drop-zone {
   display: grid;
   place-items: center;
-  min-height: 230px;
+  min-height: 160px;
   padding: 30px;
   border: 2px dashed #afc3e2;
   border-radius: 18px;
@@ -186,43 +195,35 @@ h2 {
   font-size: 0.84rem;
 }
 
-.status-row {
+#library { margin-top: 20px; font-weight: 700; }
+#job-preview {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  margin: 10px 0 16px;
+  padding: 12px;
+  font: 400 14px/1.5 Inter, system-ui, sans-serif;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+}
+#resumes {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
   gap: 14px;
-  align-items: center;
-  margin-top: 18px;
-  padding: 14px;
+}
+.resume-card {
+  padding: 16px;
   border: 1px solid var(--line);
   border-radius: 14px;
   background: #f8faff;
+  overflow-wrap: anywhere;
 }
+.resume-card header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.resume-card p { margin: 8px 0 0; font: 400 13px/1.5 Inter, system-ui, sans-serif; color: var(--muted); }
+.resume-card .match { color: var(--accent-dark); font-weight: 750; font-size: 18px; }
+.resume-card .found { color: #095f58; }
+.resume-card .missing { color: #a33a31; }
 
-.file-symbol {
-  display: grid;
-  place-items: center;
-  width: 46px;
-  height: 46px;
-  border-radius: 11px;
-  background: var(--ink);
-  color: #fff;
-  font-size: 0.62rem;
-  font-weight: 800;
-}
-
-.file-info {
-  display: grid;
-  gap: 3px;
-  min-width: 0;
-}
-
-.file-info strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.file-info span,
 .feedback {
   color: var(--muted);
   font-size: 0.82rem;
@@ -310,3 +311,24 @@ footer p {
 .secondary-button { border: 1px solid var(--line); border-radius: 9px; padding: 9px 12px; background: var(--accent-soft); color: var(--accent-dark); font: inherit; font-size: .8rem; cursor: pointer; }
 .secondary-button:disabled { opacity: .6; cursor: wait; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+.use-resume, .actions { display: flex; gap: 8px; align-items: center; }
+.use-resume { flex: none; cursor: pointer; color: #2056a8; font-size: 13px; }
+.use-resume input { margin: 0; width: 16px; height: 16px; accent-color: #2764bf; }
+.resume-card:has(.use-resume input:not(:checked)) { background: #fafafa; border-style: dashed; }
+.resume-card:has(.use-resume input:not(:checked)) .use-resume { color: #52617a; }
+.actions { flex-wrap: wrap; margin-top: 14px; }
+.actions .secondary-button { color: #2056a8; font-weight: 600; padding: 7px 10px; }
+.actions .secondary-button:hover { background: #dceaff; }
+.actions .remove-button { color: #a33a31; font-size: 13px; margin-left: auto; }
+#rename-dialog {
+  width: min(380px, 90vw);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 24px;
+}
+#rename-dialog::backdrop { background: #15294466; }
+#rename-dialog label { display: block; margin: 18px 0 6px; }
+#resume-name { width: 100%; font: inherit; padding: 10px; border: 1px solid #afc3e2; border-radius: 8px; }
+#rename-dialog .actions { justify-content: flex-end; }
+#rename-dialog button[type="submit"] { color: white; background: #2056a8; }

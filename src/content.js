@@ -1,3 +1,4 @@
+import { enabledResumes } from "./resumes.js";
 import { calculateMatch } from "./shared.js";
 
 const IS_NAUKRI = /(^|\.)naukri\.com$/.test(location.hostname);
@@ -21,11 +22,10 @@ let analysisVersion = 0;
 let selectedModels = ['js-similarity'];
 let availableModels = [];
 let scoreVersion = 0;
-let latestMatch;
-let latestHasResume = false;
-const modelResults = new Map();
+let comparisons = [];
 let contextInvalidated = false;
 let overlayHost;
+let interFont;
 let panelLayout;
 let panelInteractionActive = false;
 
@@ -57,7 +57,7 @@ function applyPanelLayout(layout = panelLayout) {
   const shadow = host.shadowRoot;
   if (!shadow) return;
   const panel = shadow.querySelector(".panel");
-  if (!panel.classList.contains("collapsed")) {
+  if (!panel.classList.contains("collapsed") && panelMode !== "meter") {
     if (Number.isFinite(layout.width)) {
       panel.style.setProperty("width", `${layout.width}px`);
     }
@@ -65,10 +65,8 @@ function applyPanelLayout(layout = panelLayout) {
       panel.style.setProperty("height", `${layout.height}px`);
     }
   } else {
-    if (typeof panel.style.removeProperty === "function") {
-      panel.style.removeProperty("width");
-      panel.style.removeProperty("height");
-    }
+    panel.style.removeProperty("width");
+    panel.style.removeProperty("height");
   }
   if (Number.isFinite(layout.right) && Number.isFinite(layout.top)) {
     const rect = host.getBoundingClientRect();
@@ -90,7 +88,7 @@ function savePanelLayout(host, shadow) {
     right: Math.round(window.innerWidth - rect.right),
     top: Math.round(rect.top)
   };
-  if (!panel.classList.contains("collapsed")) {
+  if (!panel.classList.contains("collapsed") && panelMode !== "meter") {
     const panelRect = panel.getBoundingClientRect();
     panelLayout.width = Math.round(panelRect.width || rect.width);
     panelLayout.height = Math.round(panelRect.height || rect.height);
@@ -125,10 +123,11 @@ function applyPanelMode() {
   shadow.getElementById("score-page").hidden = hasJobDescription;
   const collapsed = panelMode === "collapsed" || (panelMode === "auto" && !hasJobDescription);
   shadow.querySelector(".panel").classList.toggle("collapsed", collapsed);
+  shadow.querySelector(".panel").classList.toggle("meter", panelMode === "meter");
   applyPanelLayout();
   const toggle = shadow.getElementById("toggle");
   toggle.textContent = collapsed ? "+" : "−";
-  toggle.title = collapsed ? "Expand" : "Collapse";
+  toggle.title = collapsed ? "Maximize" : "Minimize";
   toggle.setAttribute("aria-label", collapsed ? "Expand match panel" : "Collapse match panel");
   toggle.setAttribute("aria-expanded", String(!collapsed));
 }
@@ -281,7 +280,7 @@ function enablePanelDragging(host, shadow) {
       return;
     }
     if (event.target === shadow.getElementById("score-page")) return;
-    if (!panel.classList.contains("collapsed") && !title.contains(event.target)) return;
+    if (panelMode !== "meter" && !panel.classList.contains("collapsed") && !title.contains(event.target)) return;
     const rect = host.getBoundingClientRect();
     drag = {
       id: event.pointerId, x: event.clientX, y: event.clientY,
@@ -295,9 +294,10 @@ function enablePanelDragging(host, shadow) {
 
   panel.addEventListener("pointermove", event => {
     if (resizing && resizing.id === event.pointerId) {
-      const maxWidth = Math.max(240, Math.min(window.innerWidth - 32, window.innerWidth - resizing.left - 8));
+      const minWidth = panel.classList.contains("multiple") ? Math.min(482, window.innerWidth - 32) : 240;
+      const maxWidth = Math.max(minWidth, Math.min(window.innerWidth - 32, window.innerWidth - resizing.left - 8));
       const maxHeight = Math.max(180, Math.min(window.innerHeight - 32, window.innerHeight - resizing.top - 8));
-      const width = Math.max(240, Math.min(maxWidth, resizing.width + event.clientX - resizing.x));
+      const width = Math.max(minWidth, Math.min(maxWidth, resizing.width + event.clientX - resizing.x));
       const height = Math.max(180, Math.min(maxHeight, resizing.height + event.clientY - resizing.y));
       panel.style.setProperty("width", `${width}px`);
       panel.style.setProperty("height", `${height}px`);
@@ -347,7 +347,7 @@ function enablePanelDragging(host, shadow) {
   }, true);
   // The padding around the plus is part of the collapsed control too.
   shadow.querySelector(".header").addEventListener("click", event => {
-    if (panel.classList.contains("collapsed") && event.target !== toggle && event.target !== shadow.getElementById("score-page")) toggle.click();
+    if (panel.classList.contains("collapsed") && event.target !== toggle && event.target !== shadow.getElementById("close") && event.target !== shadow.getElementById("score-page")) toggle.click();
   });
 
   function keepInViewport() {
@@ -363,6 +363,11 @@ function enablePanelDragging(host, shadow) {
 function createOverlay() {
   if (document.getElementById(HOST_ID)) return document.getElementById(HOST_ID).shadowRoot;
 
+  if (document.fonts && !interFont) {
+    interFont = new FontFace("JobMatcherInter", `url("${chrome.runtime.getURL("assets/fonts/inter-latin.woff2")}")`,
+      { weight: "100 900", display: "swap" });
+    document.fonts.add(interFont);
+  }
   const host = document.createElement("div");
   overlayHost = host;
   host.id = HOST_ID;
@@ -378,7 +383,7 @@ function createOverlay() {
         top: 72px;
         right: 16px;
         z-index: 2147483647;
-        font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        font-family: JobMatcherInter, Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       }
 
       .panel {
@@ -402,7 +407,8 @@ function createOverlay() {
       }
 
       .panel.collapsed {
-        width: 48px;
+        min-width: 0;
+        width: 84px;
         height: 48px;
         min-height: 48px;
         max-height: 48px;
@@ -421,7 +427,7 @@ function createOverlay() {
       .collapsed .resize-handle { display: none; }
 
       .panel.collapsed:has(.score-page:not([hidden])) {
-        width: 180px;
+        width: 210px;
         max-width: calc(100vw - 32px);
       }
 
@@ -445,6 +451,7 @@ function createOverlay() {
       }
 
       .header {
+        flex: none;
         display: flex;
         flex-wrap: wrap;
         align-items: center;
@@ -489,28 +496,81 @@ function createOverlay() {
         font-size: 18px;
       }
 
-      .close {
-        box-sizing: border-box;
-        position: absolute;
-        top: -6px;
-        right: -6px;
-        width: 18px;
-        height: 18px;
-        padding: 0;
-        border: 2px solid white;
-        border-radius: 50%;
-        background: #e34b61;
-        color: white;
-        font-size: 14px;
-        line-height: 1;
-        box-shadow: 0 2px 6px rgba(29, 49, 82, 0.2);
+      .controls { display: flex; gap: 4px; margin-left: auto; }
+      .controls button { width: 28px; height: 28px; padding: 0; }
+      .controls button:hover { background: #dce8ff; }
+      .controls .close { color: #be324b; background: #fff0f1; }
+      .controls .close:hover { background: #ffdde2; }
+      .close svg { width: 11px; height: 11px; pointer-events: none; }
+      .panel.multiple:not(.collapsed):not(.meter) {
+        width: 574px;
+        min-width: min(482px, calc(100vw - 32px));
       }
-
-      .close svg {
-        display: block;
-        width: 10px;
-        height: 10px;
-        pointer-events: none;
+      .columns {
+        display: grid;
+        grid-auto-flow: column;
+        grid-auto-columns: minmax(210px, 1fr);
+        gap: 24px;
+      }
+      .columns article { min-width: 0; position: relative; }
+      .columns article + article::before {
+        content: "";
+        position: absolute;
+        inset: 0 auto 0 -12px;
+        border-left: 1px solid #e3eaf5;
+      }
+      .filename {
+        font-size: 14px;
+        font-weight: 750;
+        margin: 0 0 12px;
+        overflow-wrap: anywhere;
+      }
+      .filename:empty { display: none; }
+      .panel.meter {
+        width: 82px;
+        height: 82px;
+        min-width: 0;
+        min-height: 0;
+        border: none;
+        border-radius: 50%;
+        touch-action: none;
+      }
+      .panel:not(.meter) #compact, .meter > :not(#compact), .collapsed #meter-only { display: none; }
+      .panel.meter.multiple {
+        width: max-content;
+        height: auto;
+        max-height: calc(100vh - 88px);
+        border-radius: 16px;
+      }
+      #compact { overflow-y: auto; overscroll-behavior: contain; }
+      #compact button {
+        display: flex;
+        width: 100%;
+        height: auto;
+        padding: 0;
+        background: transparent;
+        color: #152944;
+        cursor: grab;
+        text-align: left;
+      }
+      #compact button:focus-visible { outline-offset: -3px; }
+      #compact button > * { pointer-events: none; }
+      .multiple #compact button { gap: 9px; padding: 7px 12px 7px 8px; }
+      .multiple #compact button:hover { background: #eef4fe; }
+      .multiple #compact button + button { border-top: 1px solid #e3eaf5; }
+      .multiple #compact .score-ring { flex: none; width: 52px; height: 52px; }
+      .multiple #compact .score-ring::after { inset: 5px; }
+      .multiple #compact .score { font-size: 15px; }
+      .meter-name {
+        font-size: 12px;
+        font-weight: 650;
+        line-height: 1.4;
+        max-width: 132px;
+        overflow-wrap: anywhere;
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
       }
 
       button:focus-visible {
@@ -698,33 +758,43 @@ function createOverlay() {
         }
       }
     </style>
-    <button id="close" class="close" type="button" aria-label="Close match panel" title="Close panel. Click AI Job Matcher in the browser toolbar to reopen."><svg viewBox="0 0 10 10" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 2L8 8M8 2L2 8" /></svg></button>
     <section class="panel collapsed" aria-label="AI Job Matcher">
+      <div id="compact" aria-live="polite"></div>
       <div class="header">
         <div class="title"><img class="brand-logo" src="${chrome.runtime.getURL('assets/icons/icon-32.png')}" srcset="${chrome.runtime.getURL('assets/icons/icon-64.png')} 2x" width="24" height="24" alt="">AI Job Matcher</div>
         <button id="score-page" class="score-page" type="button" hidden>Score this page</button>
-        <button id="toggle" type="button" aria-label="Expand match panel" aria-expanded="false" title="Expand">+</button>
+        <div class="controls">
+          <button id="meter-only" type="button" title="Meter only" aria-label="Meter only"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="8" cy="8" r="6" opacity=".2"/><path d="M8 2a6 6 0 1 1-6 6"/></svg></button>
+          <button id="toggle" type="button" aria-label="Expand match panel" aria-expanded="false" title="Expand">+</button>
+          <button id="close" class="close" type="button" aria-label="Close match panel" title="Close panel. Click AI Job Matcher in the browser toolbar to reopen."><svg viewBox="0 0 10 10" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 2L8 8M8 2L2 8" /></svg></button>
+        </div>
       </div>
       <div class="content">
-        <div class="score-row">
-          <div class="score-ring" style="--score: 0%">
-            <span class="score">0%</span>
-          </div>
-          <div>
-            <p class="score-label">Keyword match</p>
-            <p class="summary">Upload your resume to begin.</p>
-          </div>
-        </div>
-        <div class="comparison-scores" aria-label="Selected match scores" aria-live="polite"></div>
-        <div class="divider"></div>
-        <p class="section-title">Matched skills</p>
-        <div id="matched" class="chips matched"><span class="empty">No data yet</span></div>
-        <button class="more" type="button" aria-controls="matched" aria-expanded="false" hidden>Show more</button>
-        <div class="divider"></div>
-        <p class="section-title">Missing skills</p>
-        <div id="missing" class="chips missing"><span class="empty">No data yet</span></div>
-        <button class="more" type="button" aria-controls="missing" aria-expanded="false" hidden>Show more</button>
-        <button class="settings" type="button">Manage resume</button>
+        <div class="columns"></div>
+        <template id="comparison">
+          <article>
+            <h3 class="filename"></h3>
+            <div class="score-row">
+              <div class="score-ring" style="--score: 0%">
+                <span class="score">0%</span>
+              </div>
+              <div>
+                <p class="score-label">Keyword match</p>
+                <p class="summary">Upload or enable a resume in settings.</p>
+              </div>
+            </div>
+            <div class="comparison-scores" aria-label="Selected match scores" aria-live="polite"></div>
+            <div class="divider"></div>
+            <p class="section-title">Matched skills</p>
+            <div id="matched" class="chips matched"><span class="empty">No data yet</span></div>
+            <button class="more" type="button" aria-controls="matched" aria-expanded="false" hidden>Show more</button>
+            <div class="divider"></div>
+            <p class="section-title">Missing skills</p>
+            <div id="missing" class="chips missing"><span class="empty">No data yet</span></div>
+            <button class="more" type="button" aria-controls="missing" aria-expanded="false" hidden>Show more</button>
+          </article>
+        </template>
+        <button class="settings" type="button">Manage resumes</button>
       </div>
       <div class="resize-handle" aria-hidden="true"></div>
     </section>
@@ -733,15 +803,8 @@ function createOverlay() {
   enablePanelDragging(host, shadow);
   applyPanelLayout();
 
-  for (const button of shadow.querySelectorAll(".more")) {
-    const list = shadow.getElementById(button.getAttribute("aria-controls"));
-    button.addEventListener("click", () => {
-      const expanded = list.classList.toggle("expanded");
-      button.setAttribute("aria-expanded", String(expanded));
-      button.textContent = expanded ? "Show less" : "Show more";
-    });
-  }
-
+  shadow.getElementById("meter-only").addEventListener("click", () => savePanelMode("meter"));
+  shadow.getElementById("compact").addEventListener("click", () => savePanelMode("expanded"));
   shadow.getElementById("toggle").addEventListener("click", () => {
     const collapsed = shadow.querySelector(".panel").classList.contains("collapsed");
     savePanelMode(collapsed ? "expanded" : "collapsed");
@@ -775,27 +838,27 @@ function renderKeywords(list, items, placeholder) {
   }
   for (const { keyword, label } of items) {
     const chip = document.createElement("span");
-    chip.className = "chip " + list.id;
+    chip.className = "chip " + list.id.split("-")[0];
     chip.textContent = label ?? keyword;
     list.append(chip);
   }
 }
 
-function renderMatch(match, hasResume) {
-  const shadow = createOverlay();
-  const scoreRing = shadow.querySelector(".score-ring");
-  const score = shadow.querySelector(".score");
-  const summary = shadow.querySelector(".summary");
-  const matched = shadow.querySelector(".matched");
-  const missing = shadow.querySelector(".missing");
+function renderMatch(card, match, hasResume) {
+  const scoreRing = card.querySelector(".score-ring");
+  const score = card.querySelector(".score");
+  const summary = card.querySelector(".summary");
+  const matched = card.querySelector(".matched");
+  const missing = card.querySelector(".missing");
 
   scoreRing.style.setProperty("--score", `${match.score}%`);
   score.textContent = `${match.score}%`;
 
-  if (!hasResume) {
-    summary.textContent = "Upload your resume to begin.";
-    renderKeywords(matched, [], "No resume uploaded");
-    renderKeywords(missing, [], "No resume uploaded");
+  if (!hasResume || !hasJobDescription) {
+    score.textContent = "—";
+    summary.textContent = hasResume ? "Waiting for a job description." : "Upload or enable a resume in settings.";
+    renderKeywords(matched, [], "No data yet");
+    renderKeywords(missing, [], "No data yet");
     return;
   }
 
@@ -813,9 +876,26 @@ function renderMatch(match, hasResume) {
   renderKeywords(missing, match.missing, "No major gaps found");
 }
 
-function renderModelScores() {
-  const shadow = createOverlay();
-  const container = shadow.querySelector('.comparison-scores');
+function createMeter(card, resume, showName) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.append(card.querySelector(".score-ring").cloneNode(true));
+  if (showName) {
+    const label = document.createElement("span");
+    label.className = "meter-name";
+    label.textContent = resume.fileName;
+    button.append(label);
+  }
+  const score = card.querySelector(".score").textContent;
+  const description = resume ? resume.fileName + " · " + score : "No enabled resume";
+  button.title = description + " · Click to expand";
+  button.setAttribute("aria-label", button.title);
+  return button;
+}
+
+function renderModelScores(comparison) {
+  const { card, resume, modelResults } = comparison;
+  const container = card.querySelector('.comparison-scores');
   container.replaceChildren();
   for (const id of selectedModels.filter(id => id !== 'js-similarity')) {
     const card = document.createElement('div');
@@ -831,26 +911,27 @@ function renderModelScores() {
     const value = result?.score;
     ring.style.setProperty('--score', `${Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0}%`);
     ring.textContent = typeof value === 'number' ? `${value}%` : result?.loading ? '…' : '—';
-    status.textContent = !latestHasResume ? 'Upload a resume' : !hasJobDescription ? 'Waiting for a job' : result?.error ?? (result?.loading ? 'Scoring…' : '');
+    status.textContent = !resume ? 'Upload or enable a resume' : !hasJobDescription ? 'Waiting for a job' : result?.error ?? (result?.loading ? 'Scoring…' : '');
     card.append(ring, name, status);
-    if (result?.error && latestHasResume && hasJobDescription) {
+    if (result?.error && resume && hasJobDescription) {
       const retry = document.createElement('button');
       retry.className = 'retry';
       retry.textContent = 'Retry';
-      retry.addEventListener('click', () => requestModelScore(id, lastText, scoreVersion));
+      retry.addEventListener('click', () => requestModelScore(comparison, id, lastText, scoreVersion));
       card.append(retry);
     }
     container.append(card);
   }
 }
 
-async function requestModelScore(id, jobText, version) {
+async function requestModelScore(comparison, id, jobText, version) {
   if (!hasExtensionContext()) return;
+  const { modelResults, resume } = comparison;
   modelResults.set(id, { loading: true });
-  renderModelScores();
+  renderModelScores(comparison);
   let result;
   try {
-    result = await callExtension(() => chrome.runtime.sendMessage({ type: 'SCORE_MODEL', model: id, jobText }));
+    result = await callExtension(() => chrome.runtime.sendMessage({ type: 'SCORE_MODEL', model: id, resumeId: resume.id, jobText }));
     if (contextInvalidated) return;
     if (!result || (!result.error && typeof result.score !== 'number')) throw new Error('No score received. Try again.');
   } catch (error) {
@@ -858,7 +939,7 @@ async function requestModelScore(id, jobText, version) {
   }
   if (version !== scoreVersion || panelMode === 'closed') return;
   modelResults.set(id, result);
-  renderModelScores();
+  renderModelScores(comparison);
 }
 
 async function analyze() {
@@ -867,39 +948,52 @@ async function analyze() {
     document.getElementById(HOST_ID)?.remove();
     return;
   }
-  const version = ++analysisVersion;
+
   if (manualPageUrl !== location.href) manualPageUrl = null;
   const jobText = getJobText() || (manualPageUrl !== null ? getPageText() : "");
   hasJobDescription = Boolean(jobText);
   applyPanelMode();
+  const version = ++analysisVersion;
   if (jobText === lastText && document.getElementById(HOST_ID)) return;
-  lastText = jobText;
 
-  const saved = await callExtension(() => chrome.storage.local.get("resume"));
+  const saved = await callExtension(() => chrome.storage.local.get(["resume", "resumes"]));
   if (!saved) return;
-  const { resume } = saved;
   if (version !== analysisVersion || panelMode === "closed") return;
-  latestHasResume = Boolean(resume?.text);
+  lastText = jobText;
   const currentScoreVersion = ++scoreVersion;
-  modelResults.clear();
-  if (!jobText) {
-    latestMatch = null;
-    const shadow = createOverlay();
-    shadow.querySelector(".score").textContent = "—";
-    shadow.querySelector(".score-ring").style.setProperty("--score", "0%");
-    shadow.querySelector(".summary").textContent = resume
-      ? "Waiting for a job description." : "Upload your resume to begin.";
-    renderKeywords(shadow.getElementById("matched"), [], "No data yet");
-    renderKeywords(shadow.getElementById("missing"), [], "No data yet");
-    renderModelScores();
-    return;
-  }
-  latestMatch = calculateMatch(resume?.text ?? "", jobText);
-  renderMatch(latestMatch, latestHasResume);
-  renderModelScores();
-  if (latestHasResume) {
+  const resumes = enabledResumes(saved);
+  const shadow = createOverlay();
+  const columns = shadow.querySelector(".columns");
+  columns.replaceChildren();
+  shadow.querySelector(".panel").classList.toggle("multiple", resumes.length > 1);
+  const compact = shadow.getElementById("compact");
+  compact.replaceChildren();
+  comparisons = (resumes.length ? resumes : [null]).map((resume, index) => {
+    const card = shadow.getElementById("comparison").content.firstElementChild.cloneNode(true);
+    card.querySelector(".filename").textContent = resume?.fileName ?? "";
+    for (const kind of ["matched", "missing"]) {
+      const list = card.querySelector("." + kind);
+      list.id = kind + "-" + index;
+      const button = list.nextElementSibling;
+      button.setAttribute("aria-controls", list.id);
+      button.addEventListener("click", () => {
+        const expanded = list.classList.toggle("expanded");
+        button.setAttribute("aria-expanded", String(expanded));
+        button.textContent = expanded ? "Show less" : "Show more";
+      });
+    }
+    const match = calculateMatch(resume?.text ?? "", jobText);
+    renderMatch(card, match, Boolean(resume));
+    columns.append(card);
+    compact.append(createMeter(card, resume, resumes.length > 1));
+    return { resume, card, modelResults: new Map() };
+  });
+  applyPanelLayout();
+  for (const comparison of comparisons) {
+    renderModelScores(comparison);
+    if (!comparison.resume || !jobText) continue;
     for (const id of selectedModels.filter(id => id !== 'js-similarity')) {
-      requestModelScore(id, jobText, currentScoreVersion);
+      requestModelScore(comparison, id, jobText, currentScoreVersion);
     }
   }
 }
@@ -931,13 +1025,16 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   if (changes.selectedModels) selectedModels = changes.selectedModels.newValue ?? ['js-similarity'];
   if (changes.freeModels) {
     availableModels = changes.freeModels.newValue ?? [];
-    if (panelMode !== 'closed') renderModelScores();
+    if (panelMode !== 'closed') comparisons.forEach(renderModelScores);
   }
-  if (changes.resume || changes.panelMode || changes.selectedModels || changes.openRouterApiKey) {
+  const visibilityChanged = changes.panelMode &&
+    (changes.panelMode.oldValue === "closed" || panelMode === "closed");
+  if (changes.resume || changes.resumes || visibilityChanged || changes.selectedModels || changes.openRouterApiKey) {
     scoreVersion++;
     analysisVersion++;
     lastText = null;
-    scheduleAnalysis();
+    if (changes.resumes) analyze().catch(console.error);
+    else scheduleAnalysis();
   }
 });
 

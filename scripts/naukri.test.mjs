@@ -6,7 +6,7 @@ import { calculateMatch, extractKeywords } from "../src/shared.js";
 import { description, candidateProfile, keySkills } from "./fixtures/naukri-job.mjs";
 
 const source = (await readFile(new URL("../src/content.js", import.meta.url), "utf8"))
-  .replace('import { calculateMatch } from "./shared.js";', "")
+  .replace(/^import .*;\n/gm, "")
   .split("function createOverlay()")[0];
 
 // Model adjacent inline chips without whitespace, as well as removable controls.

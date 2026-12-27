@@ -14,7 +14,7 @@
         <img class="brand-logo" src="../assets/icons/icon-128.png" srcset="../assets/icons/icon-256.png 2x" width="80" height="80" alt="">
         <div>
           <h1>AI Job Matcher</h1>
-          <p class="hero-copy">Upload your resume once. We will compare its skills with job descriptions and show your match score on supported job portals.</p>
+          <p class="hero-copy">Save multiple resumes and compare their skills side by side on each job listing.</p>
         </div>
       </header>
 
@@ -22,31 +22,28 @@
         <div class="section-heading">
           <div>
             <p class="step-label">Step 1</p>
-            <h2>Your resume</h2>
+            <h2>Your resumes</h2>
           </div>
           <span class="privacy-pill">Stored locally</span>
         </div>
 
         <label class="drop-zone" id="drop-zone" for="resume-file">
-          <input id="resume-file" type="file" accept=".txt,.pdf,.docx,text/plain,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+          <input id="resume-file" type="file" multiple accept=".txt,.pdf,.docx,text/plain,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
           <div class="upload-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" role="img">
               <path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/>
             </svg>
           </div>
-          <strong id="upload-title">Drop your resume here</strong>
-          <span id="upload-detail">or click to browse · TXT, PDF, DOCX · up to 10 MB</span>
+          <strong id="upload-title">Drop one or more resumes here</strong>
+          <span id="upload-detail">or click to browse · TXT, PDF, DOCX · up to 10 MB each</span>
         </label>
 
-        <div class="status-row" id="status-row" hidden>
-          <div class="file-symbol" aria-hidden="true">PDF</div>
-          <div class="file-info">
-            <strong id="file-name"></strong>
-            <span id="file-meta"></span>
-          </div>
-          <button class="remove-button" id="remove-resume" type="button">Remove</button>
+        <p class="model-help">Uncheck a resume to keep it saved and exclude it from all comparisons. Selected AI models receive each enabled resume separately.</p>
+        <div id="library" hidden>
+          <label for="job-preview">Compare with a job description</label>
+          <textarea id="job-preview" rows="3" maxlength="40000" placeholder="Paste a job description for a local preview. This text stays on this page."></textarea>
+          <div id="resumes"></div>
         </div>
-
         <p class="feedback" id="feedback" role="status" aria-live="polite"></p>
       </section>
 
@@ -60,6 +57,7 @@
             <option value="auto">Automatic</option>
             <option value="collapsed">Always minimized</option>
             <option value="expanded">Always expanded</option>
+            <option value="meter">Meter only</option>
             <option value="closed">Closed</option>
           </select>
         </div>
@@ -67,6 +65,7 @@
           <li><strong>Automatic:</strong> Expands the panel when a job description is detected and minimizes it otherwise.</li>
           <li><strong>Always minimized:</strong> Keeps the panel minimized until you expand it.</li>
           <li><strong>Always expanded:</strong> Keeps the full panel open, even when no job description is detected.</li>
+          <li><strong>Meter only</strong> shows one keyword score per enabled resume. When several are enabled, each name appears beside its meter. Click any meter to expand.</li>
           <li><strong>Closed:</strong> Hides the panel. Click AI Job Matcher in your browser’s Extensions menu or toolbar to reopen it and these settings.</li>
         </ul>
         <p class="hero-copy panel-mode-note">Your choice is remembered across pages. Choose Automatic to restore automatic sizing.</p>
@@ -89,7 +88,7 @@
           </div>
           <p id="key-feedback" class="feedback" role="status" aria-live="polite"></p>
         </form>
-        <p class="model-help" id="model-privacy">JS similarity runs locally. Selecting an AI model sends your resume text and the detected job description to OpenRouter and its model provider while you browse supported job pages. Your key is stored in this browser. Free models have usage limits; availability can change.</p>
+        <p class="model-help" id="model-privacy">JS similarity runs locally. Selecting an AI model sends the text of each enabled resume and the detected job description to OpenRouter and its model provider while you browse supported job pages. Your key is stored in this browser. Free models have usage limits; availability can change.</p>
         <p class="model-help"><a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer">Get an API key</a> · <a href="https://openrouter.ai/models?output_modalities=decisions" target="_blank" rel="noopener noreferrer">OpenRouter decision models</a></p>
       </section>
 
@@ -97,9 +96,9 @@
         <p class="step-label">How it works</p>
         <h2>Live feedback while you browse</h2>
         <ul class="hero-copy how-it-works-list">
-          <li><strong>Step 1 — Upload:</strong> Upload your resume. It is parsed and saved in this browser.</li>
+          <li><strong>Step 1 — Upload:</strong> Upload one or more resumes. Each is parsed and saved in this browser.</li>
           <li><strong>Step 2 — Set up AI scoring (optional):</strong> Sign up on the <a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer">OpenRouter portal</a>, generate an API key, then paste it into the <a href="#openrouter-key">OpenRouter API key field</a> on this page and click Save key. Select an AI model under Models to display.</li>
-          <li><strong>Step 3 — Compare:</strong> Browse a supported job site. We compare recognized skills, tools, and certifications in the job description with your resume.</li>
+          <li><strong>Step 3 — Compare:</strong> Browse a supported job site. We compare recognized skills, tools, and certifications in the job description with each enabled resume.</li>
           <li><strong>Step 4 — Improve:</strong> See your score and the skills worth highlighting before you apply.</li>
         </ul>
       </section>
@@ -109,6 +108,18 @@
         <button id="open-job-sites" type="button">Browse supported job sites</button>
       </footer>
     </main>
+    <dialog id="rename-dialog" aria-labelledby="rename-title">
+      <form>
+        <h2 id="rename-title">Rename resume</h2>
+        <label for="resume-name">Display name</label>
+        <input id="resume-name" required autocomplete="off">
+        <p class="feedback is-error" role="alert"></p>
+        <div class="actions">
+          <button class="secondary-button" type="button">Cancel</button>
+          <button class="secondary-button" type="submit">Save name</button>
+        </div>
+      </form>
+    </dialog>
     <script src="options.js"></script>
   </body>
 </html>

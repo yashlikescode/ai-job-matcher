@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AI Job Matcher",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Compare your resume with job descriptions and see a live match score.",
   "permissions": [
     "storage",
@@ -83,6 +83,7 @@
     {
       "resources": [
         "assets/icons/icon-32.png",
+        "assets/fonts/inter-latin.woff2",
         "assets/icons/icon-64.png"
       ],
       "matches": [

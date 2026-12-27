@@ -1,3 +1,4 @@
+import { enabledResumes } from "./resumes.js";
 import { fetchFreeModels, fetchMatchScore } from "./openrouter.js";
 
 chrome.action.onClicked.addListener(async () => {
@@ -66,12 +67,14 @@ async function getCatalog(refresh = false) {
 async function handleModelMessage(message, sender) {
   if (sender.id !== chrome.runtime.id) throw new Error("Invalid extension sender.");
   if (message.type === "FETCH_FREE_MODELS") return { models: await getCatalog(true) };
-  const { selectedModels = ["js-similarity"], openRouterApiKey, resume } = await chrome.storage.local.get([
-    "selectedModels", "openRouterApiKey", "resume"
+  const saved = await chrome.storage.local.get([
+    "selectedModels", "openRouterApiKey", "resume", "resumes"
   ]);
+  const { selectedModels = ["js-similarity"], openRouterApiKey } = saved;
+  const resume = enabledResumes(saved).find(item => item.id === (message.resumeId ?? "legacy"));
   if (!selectedModels.includes(message.model)) throw new Error("This model is not selected in settings.");
   if (!openRouterApiKey) throw new Error("Add your OpenRouter API key in settings.");
-  if (!resume?.text) throw new Error("Upload your resume in settings.");
+  if (!resume?.text) throw new Error("Upload or enable this resume in settings.");
   if (typeof message.jobText !== "string" || !message.jobText.trim() || message.jobText.length > 40_000) {
     throw new Error("No valid job description available.");
   }
@@ -80,6 +83,11 @@ async function handleModelMessage(message, sender) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([
     message.model, resume.text, message.jobText, openRouterApiKey
   ])));
+  // The user can disable or replace the resume while the model catalog loads.
+  const latest = await chrome.storage.local.get(["resume", "resumes"]);
+  if (!enabledResumes(latest).some(item => item.id === resume.id && item.text === resume.text)) {
+    throw new Error("Resume changed or disabled.");
+  }
   const key = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
   if (!scores.has(key)) {
     if (scores.size >= 50) scores.delete(scores.keys().next().value);

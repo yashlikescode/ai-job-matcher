@@ -1,18 +1,14 @@
 import * as pdfjs from "pdfjs-dist";
 import mammoth from "mammoth/mammoth.browser.js";
-import { extractKeywords } from "./shared.js";
+import { editResume, savedResumes } from "./resumes.js";
+import { extractKeywords, calculateMatch } from "./shared.js";
 
 pdfjs.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL("dist/vendor/pdf.worker.mjs");
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const fileInput = document.querySelector("#resume-file");
 const dropZone = document.querySelector("#drop-zone");
-const statusRow = document.querySelector("#status-row");
-const fileName = document.querySelector("#file-name");
-const fileMeta = document.querySelector("#file-meta");
 const feedback = document.querySelector("#feedback");
-const removeButton = document.querySelector("#remove-resume");
-
 function setFeedback(message, isError = false) {
   feedback.textContent = message;
   feedback.classList.toggle("is-error", isError);
@@ -58,56 +54,208 @@ async function parseResume(file) {
   throw new Error("Choose a TXT, PDF, or DOCX resume.");
 }
 
-function renderSavedResume(resume) {
-  if (!resume) {
-    statusRow.hidden = true;
-    return;
-  }
+const library = document.querySelector("#library");
+const cards = document.querySelector("#resumes");
+const preview = document.querySelector("#job-preview");
+let resumes = [];
 
-  fileName.textContent = resume.fileName;
-  fileMeta.textContent = `${extractKeywords(resume.text).length} skills · uploaded ${new Date(resume.uploadedAt).toLocaleDateString()}`;
-  statusRow.hidden = false;
+const renameDialog = document.querySelector("#rename-dialog");
+const nameInput = document.querySelector("#resume-name");
+const renameError = renameDialog.querySelector(".feedback");
+renameDialog.querySelector("button").addEventListener("click", () => renameDialog.close());
+renameDialog.querySelector("form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const id = renameDialog.dataset.id;
+  const fileName = nameInput.value.trim();
+  try {
+    await updateLibrary(items => editResume(items, id, { fileName }));
+    renameDialog.close();
+    setFeedback("Resume renamed to " + fileName + ".");
+  } catch (error) {
+    renameError.textContent = error.message;
+  }
+});
+
+async function readUpload(file) {
+  if (file.size > MAX_FILE_SIZE) throw new Error("File exceeds 10 MB.");
+  const text = cleanText(await parseResume(file));
+  if (text.length < 80) throw new Error("Could not find enough text.");
+  return { sourceName: file.name, text, uploadedAt: Date.now() };
 }
 
-async function processFile(file) {
-  if (!file) return;
-  if (file.size > MAX_FILE_SIZE) {
-    setFeedback("That file is larger than 10 MB.", true);
-    return;
+function addControls(card, resume) {
+  card.innerHTML = `
+    <header>
+      <strong></strong>
+      <label class="use-resume"><input type="checkbox"> Enabled</label>
+    </header>
+    <div class="actions">
+      <button class="secondary-button rename" type="button">Rename</button>
+      <button class="secondary-button replace" type="button">Replace</button>
+      <input type="file" hidden>
+      <button class="remove-button" type="button">Remove</button>
+    </div>`;
+  const { id, fileName } = resume;
+  card.querySelector("strong").textContent = fileName;
+  for (const button of card.querySelectorAll("button")) {
+    button.setAttribute("aria-label", button.textContent + " " + fileName);
   }
-
-  setFeedback("Reading resume…");
-  dropZone.setAttribute("aria-busy", "true");
-
-  try {
-    const text = cleanText(await parseResume(file));
-    const keywords = extractKeywords(text);
-
-    if (text.length < 80) {
-      throw new Error("Could not find enough text in that resume.");
+  const checkbox = card.querySelector('[type="checkbox"]');
+  checkbox.checked = resume.enabled !== false;
+  checkbox.setAttribute("aria-label", "Enable " + fileName + " for comparisons");
+  checkbox.addEventListener("change", async () => {
+    const enabled = checkbox.checked;
+    checkbox.disabled = true;
+    try {
+      await updateLibrary(items => editResume(items, id, { enabled }));
+      setFeedback(fileName + (enabled ? " enabled." : " excluded from comparisons."));
+    } catch (error) {
+      checkbox.checked = !enabled;
+      setFeedback(error.message, true);
+    } finally {
+      checkbox.disabled = false;
     }
+  });
+  card.querySelector(".rename").addEventListener("click", () => {
+    renameDialog.dataset.id = id;
+    nameInput.value = fileName;
+    renameError.textContent = "";
+    renameDialog.showModal();
+    nameInput.select();
+  });
+  const picker = card.querySelector('[type="file"]');
+  picker.accept = fileInput.accept;
+  const replace = card.querySelector(".replace");
+  replace.addEventListener("click", () => picker.click());
+  picker.addEventListener("change", async () => {
+    const file = picker.files[0];
+    if (!file) return;
+    replace.disabled = true;
+    setFeedback("Reading " + file.name + "…");
+    try {
+      const upload = await readUpload(file);
+      await updateLibrary(items => editResume(items, id, upload));
+      setFeedback(fileName + " updated from " + file.name + ".");
+    } catch (error) {
+      setFeedback(error.message, true);
+    } finally {
+      picker.value = "";
+      replace.disabled = false;
+    }
+  });
+  card.querySelector(".remove-button").addEventListener("click", async () => {
+    try {
+      await updateLibrary(items => items.filter(item => item.id !== id));
+      setFeedback(fileName + " removed.");
+    } catch (error) {
+      setFeedback(error.message, true);
+    }
+  });
+}
 
-    const resume = {
-      fileName: file.name,
-      text,
-      keywordCount: keywords.length,
-      uploadedAt: Date.now()
-    };
+function renderLibrary() {
+  library.hidden = !resumes.length;
+  cards.replaceChildren();
+  const job = preview.value.trim();
+  const labels = items => items.map(item => item.label).join(", ") || "None";
+  for (const resume of resumes) {
+    const card = document.createElement("article");
+    card.className = "resume-card";
+    addControls(card, resume);
+    function line(text, className = "") {
+      const p = document.createElement("p");
+      p.className = className;
+      p.textContent = text;
+      card.append(p);
+    }
+    cards.append(card);
+    if (resume.sourceName && resume.sourceName !== resume.fileName) {
+      line("File · " + resume.sourceName);
+    }
+    if (resume.enabled === false) {
+      line("Excluded from comparisons.");
+      continue;
+    }
+    const skills = extractKeywords(resume.text);
+    line(`${skills.length} skills · uploaded ${new Date(resume.uploadedAt).toLocaleDateString()}`);
+    if (!job) {
+      line(labels(skills));
+    } else {
+      const match = calculateMatch(resume.text, job);
+      if (match.jobKeywordCount) {
+        line(`${match.score}% · ${match.matched.length} of ${match.jobKeywordCount} skills`, "match");
+        line("Matched · " + labels(match.matched), "found");
+        line("Missing · " + labels(match.missing), "missing");
+      } else {
+        line("No recognized job skills.");
+      }
+    }
+  }
+}
 
-    await chrome.storage.local.set({ resume });
-    renderSavedResume(resume);
-    setFeedback(keywords.length
-      ? "Resume saved. Open a supported job page to see your match."
-      : "Resume saved, but no skills in the current catalog were recognized.");
+async function readLibrary() {
+  return savedResumes(await chrome.storage.local.get(["resume", "resumes"]));
+}
+
+async function refreshLibrary() {
+  resumes = await readLibrary();
+  renderLibrary();
+}
+
+// Serialize edits from multiple settings tabs.
+function updateLibrary(edit) {
+  return navigator.locks.request("resume-library", async () => {
+    const items = edit(await readLibrary());
+    await chrome.storage.local.set({ resumes: items });
+    await chrome.storage.local.remove("resume");
+  });
+}
+
+async function processFiles(files) {
+  if (!files.length || fileInput.disabled) return;
+  fileInput.disabled = true;
+  setFeedback("Reading resumes…");
+  dropZone.setAttribute("aria-busy", "true");
+  const additions = [];
+  const errors = [];
+  try {
+    for (const file of files) {
+      try {
+        additions.push({ id: crypto.randomUUID(), enabled: true, fileName: file.name, ...await readUpload(file) });
+      } catch (error) {
+        errors.push(file.name + " — " + error.message);
+      }
+    }
+    if (additions.length) {
+      await updateLibrary(items => {
+        const names = new Set(items.map(item => item.fileName));
+        for (const item of additions) {
+          const original = item.fileName;
+          let suffix = 2;
+          while (names.has(item.fileName)) {
+            item.fileName = `${original} (${suffix++})`;
+          }
+          names.add(item.fileName);
+        }
+        return [...items, ...additions];
+      });
+    }
+    setFeedback([`Saved ${additions.length} of ${files.length} resumes.`, ...errors].join(" "), !!errors.length);
   } catch (error) {
-    setFeedback(error instanceof Error ? error.message : "Could not read that resume.", true);
+    setFeedback(error.message, true);
   } finally {
     dropZone.removeAttribute("aria-busy");
     fileInput.value = "";
+    fileInput.disabled = false;
   }
 }
 
-fileInput.addEventListener("change", () => processFile(fileInput.files?.[0]));
+preview.addEventListener("input", renderLibrary);
+fileInput.addEventListener("change", () => processFiles([...fileInput.files]));
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && (changes.resumes || changes.resume)) refreshLibrary();
+});
+refreshLibrary();
 
 for (const eventName of ["dragenter", "dragover"]) {
   dropZone.addEventListener(eventName, (event) => {
@@ -125,21 +273,11 @@ for (const eventName of ["dragleave", "drop"]) {
 
 dropZone.addEventListener("drop", (event) => {
   event.preventDefault();
-  processFile(event.dataTransfer?.files?.[0]);
-});
-
-removeButton.addEventListener("click", async () => {
-  await chrome.storage.local.remove("resume");
-  renderSavedResume(null);
-  setFeedback("Resume removed.");
+  processFiles([...event.dataTransfer.files]);
 });
 
 document.querySelector("#open-job-sites").addEventListener("click", () => {
   chrome.tabs.create({ url: "https://www.linkedin.com/jobs/" });
-});
-
-chrome.storage.local.get("resume").then(({ resume }) => {
-  renderSavedResume(resume);
 });
 
 const panelModeSelect = document.querySelector("#panel-mode");

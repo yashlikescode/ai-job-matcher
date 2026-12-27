@@ -4,7 +4,7 @@ import vm from "node:vm";
 import test from "node:test";
 
 test("toolbar click restores the panel before opening settings, including repeat clicks", async () => {
-  const source = await readFile(new URL("../src/background.js", import.meta.url), "utf8").then(source => source.replace(/^import .*;\n/, ""));
+  const source = await readFile(new URL("../src/background.js", import.meta.url), "utf8").then(source => source.replace(/^import .*;\n/gm, ""));
   let clicked;
   let panelMode = "closed";
   const openedWith = [];
@@ -30,7 +30,7 @@ test("toolbar click restores the panel before opening settings, including repeat
 });
 
 test("extension reload restores disconnected supported tabs and preserves live scripts", async () => {
-  const source = await readFile(new URL("../src/background.js", import.meta.url), "utf8").then(source => source.replace(/^import .*;\n/, ""));
+  const source = await readFile(new URL("../src/background.js", import.meta.url), "utf8").then(source => source.replace(/^import .*;\n/gm, ""));
   let installed;
   const injected = [];
   const matches = ["*://*.naukri.com/*", "*://*.linkedin.com/*"];
@@ -133,4 +133,21 @@ test('rate limit errors are actionable and unsuccessful scores can be retried', 
   assert.match((await worker.send(message)).error, /rate limit/);
   assert.match((await worker.send(message)).error, /rate limit/);
   assert.equal(worker.requests.filter(request => request.url.endsWith('/decisions')).length, 2);
+});
+
+test("AI requests resolve only the chosen saved resume and reject removed IDs", async () => {
+  const worker = await modelWorker({ resumes: [{ id: "a", text: "Java" }, { id: "b", text: "Python" }] });
+  const message = { type: "SCORE_MODEL", model: "test/free", jobText: "Java developer" };
+  for (const resumeId of ["a", "b"]) await worker.send({ ...message, resumeId });
+  worker.storage.resumes.pop();
+  assert.ok((await worker.send({ ...message, resumeId: "b" })).error);
+  assert.deepEqual(worker.requests.filter(request => request.url.endsWith("/decisions"))
+    .map(request => JSON.parse(request.options.body).state.resume), ["Java", "Python"]);
+});
+
+test("disabled resumes cannot be scored via a stale panel request", async () => {
+  const worker = await modelWorker({ resumes: [{ id: "a", text: "Java", enabled: false }] });
+  const message = { type: "SCORE_MODEL", model: "test/free", jobText: "Java developer", resumeId: "a" };
+  assert.ok((await worker.send(message)).error);
+  assert.equal(worker.requests.length, 0);
 });

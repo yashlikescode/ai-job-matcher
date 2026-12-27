@@ -1,10 +1,12 @@
+import { calculateMatch } from "../src/shared.js";
+import { enabledResumes } from "../src/resumes.js";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import test from "node:test";
 
 const source = (await readFile(new URL("../src/content.js", import.meta.url), "utf8"))
-  .replace('import { calculateMatch } from "./shared.js";', "");
+  .replace(/^import .*;\n/gm, "");
 
 function element() {
   const classes = new Set();
@@ -53,10 +55,19 @@ async function setup(savedMode, initialText = "", savedValues = {}, hostname = "
   let messageListener;
   const timers = [];
   const nodes = Object.fromEntries([
-    ".panel", ".title", ".header", ".resize-handle", "#toggle", "#close", "#score-page", ".settings", ".score", ".score-ring", ".summary", ".matched", ".missing", ".comparison-scores"
+    "#compact", "#meter-only", "#comparison", ".columns", ".panel", ".title", ".header", ".resize-handle", "#toggle", "#close", "#score-page", ".settings", ".score", ".score-ring", ".summary", ".matched", ".missing", ".comparison-scores"
   ].map(key => [key, element()]));
-  nodes[".matched"].nextElementSibling = element();
-  nodes[".missing"].nextElementSibling = element();
+  nodes["#comparison"].content = { firstElementChild: {
+    cloneNode() {
+      const parts = Object.fromEntries([".filename", ".score", ".score-ring", ".summary", ".matched", ".missing", ".comparison-scores"]
+        .map(key => [key, element()]));
+      parts[".score-ring"].cloneNode = () => ({ textContent: parts[".score"].textContent });
+      parts[".matched"].nextElementSibling = element();
+      parts[".missing"].nextElementSibling = element();
+      if (!nodes[".columns"].children.length) Object.assign(nodes, parts);
+      return { querySelector: key => parts[key] };
+    }
+  } };
   const shadow = {
     querySelector: key => nodes[key],
     querySelectorAll: () => [],
@@ -97,7 +108,7 @@ async function setup(savedMode, initialText = "", savedValues = {}, hostname = "
         local: {
           get: async key => {
             if (apiError) throw apiError;
-            if (key === "resume" && holdResume) {
+            if (key.includes("resume") && holdResume) {
               await new Promise(resolve => { releaseResume = resolve; });
             }
             return Array.isArray(key) ? Object.fromEntries(key.map(name => [name, storage[name]])) : { [key]: storage[key] };
@@ -122,7 +133,7 @@ async function setup(savedMode, initialText = "", savedValues = {}, hostname = "
     },
     setTimeout: callback => { timers.push(callback); return timers.length; },
     clearTimeout: () => { timers.length = 0; },
-    calculateMatch: () => ({ score: 0, jobKeywordCount: 0, matched: [], missing: [] }),
+    calculateMatch, enabledResumes,
     currentJobText: () => jobText,
     currentPageText: () => pageText
   });
@@ -558,4 +569,58 @@ test("extension reload during AI requests discards stale results and removes the
     assert.equal(page.disconnected, true);
     assert.equal(page.host, undefined);
   }
+});
+
+test("each resume follows job changes and meter mode shows all labeled scores without losing expanded sizing", async () => {
+  const resumes = [
+    { id: "a", fileName: "Java.pdf", text: "Java Spring Boot" },
+    { id: "b", fileName: "Python.pdf", text: "Python Django" }
+  ];
+  const page = await setup("expanded", "Java Spring Boot", {
+    resumes, panelLayout: { width: 590, height: 410 }, selectedModels: ["test/one"]
+  });
+  const scores = () => page.nodes[".columns"].children.map(card => card.querySelector(".score").textContent);
+  assert.deepEqual(scores(), ["100%", "0%"]);
+  assert.deepEqual(page.requests.map(request => request.resumeId), ["a", "b"]);
+  await page.reply(1, { score: 17 });
+  await page.reply(0, { score: 91 });
+  assert.deepEqual(page.nodes[".columns"].children.map(card =>
+    card.querySelector(".comparison-scores").children[0].children[0].textContent), ["91%", "17%"]);
+  page.nodes["#meter-only"].click();
+  await page.flush();
+  const panel = page.nodes[".panel"];
+  assert.equal(panel.classList.contains("meter"), true);
+  assert.equal(panel.style.getPropertyValue("width"), "");
+  const meters = () => page.nodes["#compact"].children.map(row => row.children.map(child => child.textContent));
+  assert.deepEqual(meters(), [["100%", "Java.pdf"], ["0%", "Python.pdf"]]);
+  await page.navigate("Python Django");
+  assert.deepEqual(scores(), ["0%", "100%"]);
+  assert.deepEqual(meters(), [["0%", "Java.pdf"], ["100%", "Python.pdf"]]);
+  await page.navigate("");
+  assert.deepEqual(meters(), [["—", "Java.pdf"], ["—", "Python.pdf"]]);
+  await page.navigate("Python Django");
+  page.nodes["#compact"].click();
+  await page.flush();
+  assert.equal(panel.style.getPropertyValue("width"), "590px");
+  assert.equal(panel.style.getPropertyValue("height"), "410px");
+  await page.setValues({ resumes: resumes.slice(0, 1) });
+  assert.deepEqual(scores(), ["0%"]);
+});
+
+test("disabled resumes are excluded from local scores, meter and AI requests", async () => {
+  const java = { id: "a", fileName: "Backend", text: "Java", enabled: false };
+  const python = { id: "b", fileName: "Python", text: "Python" };
+  const page = await setup("meter", "Java", { resumes: [java, python], selectedModels: ["test/one"] });
+  assert.deepEqual(page.requests.map(request => request.resumeId), ["b"]);
+  const rows = () => page.nodes["#compact"].children;
+  assert.equal(rows().length, 1);
+  assert.equal(rows()[0].children.length, 1);
+  assert.match(rows()[0].title, /Python.*0%/);
+  await page.setValues({ resumes: [java] });
+  assert.equal(page.requests.length, 1);
+  assert.equal(page.nodes[".filename"].textContent, "");
+  assert.equal(rows()[0].children[0].textContent, "—");
+  await page.setValues({ resumes: [{ ...java, enabled: true }] });
+  assert.match(rows()[0].title, /Backend.*100%/);
+  assert.equal(page.requests[1].resumeId, "a");
 });

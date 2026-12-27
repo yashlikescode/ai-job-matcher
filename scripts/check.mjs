@@ -11,6 +11,8 @@ for (const file of [
   "dist/vendor/pdf.worker.mjs",
   "src/background.js",
   "src/openrouter.js",
+  "src/resumes.js",
+  "assets/fonts/Inter-LICENSE.txt",
   "dist/content.js"
 ]) {
   const result = await stat(join(root.pathname, file));
@@ -23,7 +25,7 @@ if (manifest.background?.type !== "module") throw new Error("Module service work
 if (!manifest.host_permissions?.includes("https://openrouter.ai/*")) throw new Error("OpenRouter permission missing.");
 
 if (manifest.manifest_version !== 3) throw new Error("Manifest V3 is required.");
-if (manifest.version !== "1.1.0") throw new Error("Release version must be 1.1.0.");
+if (manifest.version !== "1.2.0") throw new Error("Release version must be 1.2.0.");
 if (!manifest.host_permissions?.includes("<all_urls>")) throw new Error("All-URL host permission missing.");
 if (!manifest.content_scripts?.[0]?.matches?.includes("<all_urls>")) throw new Error("Career pages on every website must be injectable.");
 for (const host of [
@@ -66,7 +68,7 @@ const optionsHtml = await readFile(new URL("dist/options.html", root), "utf8");
 for (const match of optionsHtml.matchAll(/(?:href|src|srcset)="(\.\.\/assets\/[^" ]+)/g)) {
   await stat(new URL(match[1], new URL("dist/options.html", root)));
 }
-for (const path of ["assets/icons/icon-32.png", "assets/icons/icon-64.png"]) {
+for (const path of ["assets/fonts/inter-latin.woff2", "assets/icons/icon-32.png", "assets/icons/icon-64.png"]) {
   await stat(new URL(path, root));
   if (!manifest.web_accessible_resources.some(entry => entry.resources.includes(path))) {
     throw new Error(`Overlay icon must be web accessible: ${path}`);

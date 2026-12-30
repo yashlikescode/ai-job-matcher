@@ -1,18 +1,12 @@
 import { enabledResumes } from "./resumes.js";
 import { calculateMatch } from "./shared.js";
+import { isOracleCandidateSite, isSupportedJobSite } from "./job-sites.js";
 
 const IS_NAUKRI = /(^|\.)naukri\.com$/.test(location.hostname);
 const IS_LINKEDIN = /(^|\.)linkedin\.com$/.test(location.hostname);
 const HOST_ID = "ai-job-match-root";
 const ANALYSIS_DELAY = 900;
-const CONFIGURED_JOB_HOSTS = [
-  "linkedin.com", "indeed.com", "glassdoor.com", "naukri.com", "monster.com",
-  "ziprecruiter.com", "wellfound.com", "workday.com", "myworkdayjobs.com",
-  "greenhouse.io", "lever.co", "smartrecruiters.com"
-];
-const isSupportedUrl = () => /career/i.test(location.href) || CONFIGURED_JOB_HOSTS.some(host =>
-  location.hostname === host || location.hostname.endsWith(`.${host}`)
-);
+const isSupportedUrl = () => isSupportedJobSite(location);
 let analysisTimer;
 let lastText = null;
 let panelMode = "auto";
@@ -200,6 +194,12 @@ function linkedInText(body) {
 function getJobText() {
   if (IS_LINKEDIN) return getLinkedInDescription();
   if (IS_NAUKRI) return getNaukriDescription();
+  if (isOracleCandidateSite(location)) {
+    // Oracle renders the employer and team sections before or alongside the job.
+    // Wait for the job binding instead of scoring the whole page while it loads.
+    if (!/\/job\/[^/]+\/?$/i.test(location.pathname)) return "";
+    return descriptionText(document.querySelector(".job-details__description-content[data-bind*='.job.description']"));
+  }
 
   const selectors = [
     "[data-testid='job-description']",
@@ -211,6 +211,11 @@ function getJobText() {
     ".description__text",
     ".jobs-description__content",
     "[data-job-description]",
+    // SAP SuccessFactors (including Deloitte South Asia).
+    "[data-careersite-propertyid='description']",
+    ".jobdescription",
+    // HCLTech exposes only schema.org microdata. Ignore unrelated descriptions.
+    "[itemtype$='/JobPosting'] [itemprop~='description']",
     "article",
     "main"
   ];
@@ -219,11 +224,14 @@ function getJobText() {
     .map((selector) => document.querySelector(selector))
     .find((candidate) => candidate && candidate.textContent.trim().length > 250);
 
-  if (!element) return "";
+  return descriptionText(element);
+}
 
+function descriptionText(element) {
+  if (!element) return "";
   const clone = element.cloneNode(true);
   clone.querySelectorAll("script, style, noscript, svg, form, button").forEach((node) => node.remove());
-  return clone.textContent.replace(/\s+/g, " ").trim().slice(0, 40_000);
+  return textWithBlockBreaks(clone);
 }
 
 function getPageText() {
@@ -231,6 +239,11 @@ function getPageText() {
   const clone = document.body.cloneNode(true);
   clone.querySelectorAll(`#${HOST_ID}, script, style, noscript, svg, form, button, [hidden], [aria-hidden="true"]`)
     .forEach(node => node.remove());
+  return textWithBlockBreaks(clone);
+}
+
+function textWithBlockBreaks(clone) {
+  // textContent otherwise joins requirements across <br> and block boundaries.
   for (const node of clone.querySelectorAll("br, p, li, div, section, article, h1, h2, h3, h4")) {
     node.before(" ");
     node.after(" ");
@@ -1011,8 +1024,8 @@ function scheduleAnalysis() {
 }
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (!hasExtensionContext()) return;
-  if (areaName !== "local") return;
+  // A mode change in another tab must not create an uninitialized meter here.
+  if (areaName !== "local" || !isSupportedUrl() || !hasExtensionContext()) return;
   if (changes.panelLayout) {
     panelLayout = changes.panelLayout.newValue ?? null;
     applyPanelLayout(panelLayout);

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import test from "node:test";
+import { isSupportedJobSite } from "../src/job-sites.js";
 
 test("toolbar click restores the panel before opening settings, including repeat clicks", async () => {
   const source = await readFile(new URL("../src/background.js", import.meta.url), "utf8").then(source => source.replace(/^import .*;\n/gm, ""));
@@ -36,6 +37,7 @@ test("extension reload restores disconnected supported tabs and preserves live s
   const matches = ["*://*.naukri.com/*", "*://*.linkedin.com/*"];
   let optionsOpened = 0;
   vm.runInNewContext(source, {
+    URL, isSupportedJobSite,
     chrome: {
       action: { onClicked: { addListener() {} } },
       runtime: {
@@ -47,7 +49,11 @@ test("extension reload restores disconnected supported tabs and preserves live s
       tabs: {
         async query(filter) {
           assert.deepEqual(filter.url, matches);
-          return [{ id: 1 }, { id: 2 }, { id: 3 }, {}];
+          return [{ id: 1 }, { id: 2 }, { id: 3 }, {},
+            { id: 4, url: "https://eofe.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_3001/job/84743" },
+            { id: 5, url: "https://eofe.fa.us2.oraclecloud.com/hcmUI/employee" },
+            { id: 6, url: "https://jobsearch.alstom.com/job/Bangalore-AI-Engineer-KA/1424297033/?from=email" }
+          ];
         },
         async sendMessage(id, message) {
           assert.equal(message.type, "PING_CONTENT");
@@ -63,7 +69,7 @@ test("extension reload restores disconnected supported tabs and preserves live s
     }
   });
   await installed({ reason: "update" });
-  assert.deepEqual(injected, [1, 3]);
+  assert.deepEqual(injected, [1, 3, 4, 6]);
   assert.equal(optionsOpened, 0);
   await installed({ reason: "install" });
   assert.equal(optionsOpened, 1);

@@ -1,5 +1,6 @@
 import { calculateMatch } from "../src/shared.js";
 import { enabledResumes } from "../src/resumes.js";
+import { isOracleCandidateSite, isSupportedJobSite } from "../src/job-sites.js";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
@@ -40,7 +41,7 @@ function element() {
   };
 }
 
-async function setup(savedMode, initialText = "", savedValues = {}, hostname = "www.linkedin.com", href = "https://www.linkedin.com/careers/jobs/first") {
+async function setup(savedMode, initialText = "", savedValues = {}, hostname = "www.linkedin.com", href = "https://www.linkedin.com/careers/jobs/first", querySelector) {
   const requests = [];
   const replies = [];
   let host;
@@ -82,9 +83,10 @@ async function setup(savedMode, initialText = "", savedValues = {}, hostname = "
   };
   const storage = { panelMode: savedMode, ...savedValues };
   const context = vm.createContext({
-    location: { hostname, href },
+    location: { hostname, href, get pathname() { return new URL(this.href).pathname; } },
     window: { innerWidth: 1000, innerHeight: 800, addEventListener(type, callback) { this[type] = callback; } },
     document: {
+      querySelector,
       documentElement: { append: node => { host = node; } },
       getElementById: () => host,
       createElement: () => ({
@@ -133,11 +135,13 @@ async function setup(savedMode, initialText = "", savedValues = {}, hostname = "
     },
     setTimeout: callback => { timers.push(callback); return timers.length; },
     clearTimeout: () => { timers.length = 0; },
-    calculateMatch, enabledResumes,
+    calculateMatch, enabledResumes, isOracleCandidateSite, isSupportedJobSite,
     currentJobText: () => jobText,
     currentPageText: () => pageText
   });
-  vm.runInContext(`${source}\ngetJobText = currentJobText; getPageText = currentPageText;`, context);
+  vm.runInContext(source, context);
+  if (!querySelector) context.getJobText = context.currentJobText;
+  context.getPageText = context.currentPageText;
   const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
   await settle();
   return {
@@ -186,6 +190,38 @@ test("legacy Naukri URLs work without career in the address", async () => {
   const page = await setup("expanded", "Java developer job description", {}, "www.naukri.com", "https://www.naukri.com/job-listings-java-developer");
   assert.equal(page.host.style.getPropertyValue("display"), "block");
   assert.equal(page.collapsed, false);
+});
+
+test("BNY meter waits for the Oracle job description and clears on return to search", async () => {
+  const host = "eofe.fa.us2.oraclecloud.com";
+  const site = `https://${host}/hcmUI/CandidateExperience/en/sites/CX_3001`;
+  const body = textContent => ({ textContent, cloneNode: () => ({ textContent, querySelectorAll: () => [] }) });
+  const about = body("About Us and other jobs with Python. ".repeat(12));
+  let description = null;
+  const page = await setup("meter", "", {
+    resume: { text: "Java Spring Boot" }, selectedModels: ["test/one"]
+  }, host, site + "/job/84743", selector => {
+    if (selector === ".job-details__description-content[data-bind*='.job.description']") return description;
+    if (selector === "main" || selector === ".job-details__description-content") return about;
+    return null;
+  });
+  const score = () => page.nodes["#compact"].children[0].children[0].textContent;
+  assert.equal(score(), "—");
+  assert.equal(page.requests.length, 0);
+  description = body("Java and Spring Boot");
+  await page.navigate("");
+  assert.equal(score(), "100%");
+  assert.equal(page.requests[0].jobText, description.textContent);
+  await page.navigate("", site + "/jobs");
+  assert.equal(score(), "—");
+  assert.equal(page.requests.length, 1);
+});
+
+test("switching to meter in another tab cannot add an empty circle on unsupported pages", async () => {
+  const host = "eofe.fa.us2.oraclecloud.com";
+  const page = await setup("auto", "", {}, host, `https://${host}/hcmUI/employee`);
+  await page.setMode("meter");
+  assert.equal(page.host, undefined);
 });
 
 test("automatic panel follows description availability, including SPA navigation", async () => {

@@ -10,6 +10,7 @@ for (const file of [
   "dist/options.js",
   "dist/vendor/pdf.worker.mjs",
   "src/background.js",
+  "src/job-sites.js",
   "src/openrouter.js",
   "src/resumes.js",
   "assets/fonts/Inter-LICENSE.txt",
@@ -25,7 +26,7 @@ if (manifest.background?.type !== "module") throw new Error("Module service work
 if (!manifest.host_permissions?.includes("https://openrouter.ai/*")) throw new Error("OpenRouter permission missing.");
 
 if (manifest.manifest_version !== 3) throw new Error("Manifest V3 is required.");
-if (manifest.version !== "1.2.0") throw new Error("Release version must be 1.2.0.");
+if (manifest.version !== "1.3.0") throw new Error("Release version must be 1.3.0.");
 if (!manifest.host_permissions?.includes("<all_urls>")) throw new Error("All-URL host permission missing.");
 if (!manifest.content_scripts?.[0]?.matches?.includes("<all_urls>")) throw new Error("Career pages on every website must be injectable.");
 for (const host of [
